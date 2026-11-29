@@ -65,6 +65,20 @@ const COVER_K = 0.8,
   STEEP_MAX = 0.5;
 // yaw turns tried past the cap, nearest first
 const SWING = [35, -35, 70, -70, 105, -105, 140, -140, 180].map((d) => d * DEG);
+// (round 41) The close camera's own moves are calm. What the terrain asks
+// for (a lift, a slide in, a turn) is worked out at most every NEED_DT; a
+// lift or a slide starts only once that need has stood for HOLD_T, and then
+// eases in over half a second or more (at most LIFT_RATE); it settles back
+// only once the need has been gone for SETTLE_T. A car driving past a
+// hillside jerked the pitch from 38 to 53-62 degrees and back within two
+// seconds. A followed unit's first FOLLOW_CALM seconds never turn the view
+// (the eye slides in instead), and after that a follow turns only when
+// sliding in cannot clear the view and the trouble has lasted HOLD_T.
+const NEED_DT = 0.1,
+  HOLD_T = 0.3,
+  SETTLE_T = 0.8,
+  LIFT_RATE = 40 * DEG,
+  FOLLOW_CALM = 4;
 
 // Smooth god-view camera: orbits a ground target. Zooming out tilts the view
 // toward top-down; zooming in lowers it for a diorama perspective.
@@ -215,6 +229,8 @@ export class CameraRig {
       this._groundY = null; // no easing from the old spot's ground
       this._lift = null; // nor from its line-of-sight pitch
       this._dolly = null; // nor from its slide in off a hillside
+      this._kc = this._kRoom = null;
+      this._need = null; // (worked out afresh for the new spot)
       this._cutA.clear();
       this._dt = 1; // (settle everything eased at once)
     }
@@ -644,6 +660,11 @@ export class CameraRig {
     // a sheep at the foot of a cliff was framed against 70% dark rock)
     const spoiled = here.bad > 0.02;
     if ((!spoiled && !(here.steep > STEEP_MAX)) || this._yawHold || (this._swingT > 0 && dt < 1)) return false;
+    // (round 41) a followed unit's view never turns in the follow's first
+    // FOLLOW_CALM seconds, nor for a cliff in the frame alone, nor before
+    // the trouble has lasted HOLD_T (apply has already found that sliding
+    // in cannot clear it): pressing F turned the view 35 degrees by itself
+    if (this._followed() && dt < 1 && (!spoiled || (this._fAge || 0) < FOLLOW_CALM || (this._spoilT || 0) < HOLD_T)) return false;
     this._swingT = spoiled ? 0.4 : 1;
     const v = this._swV || (this._swV = {});
     v.x = c.x;
@@ -676,41 +697,82 @@ export class CameraRig {
   // DOLLY_MAX) the eye must move for terrain to cover no more of the frame
   // than the limits (_coverFrac); failing that, the share that leaves
   // clearly less covered, or 1.
-  _coverDolly(pitch, c) {
+  // (round 41) The target hidden behind the ground counts as well (a slide
+  // in past the hillside clears it), and _kcOk says whether the share
+  // returned clears the view.
+  _coverDolly(pitch, c, ty = this.target.y) {
     const v = this._dv || (this._dv = {});
     v.x = c.x;
     v.z = c.z;
     v.yaw = c.yaw;
     v.dist = c.dist;
-    const ty = this.target.y;
-    const here = this._coverFrac(pitch, v, ty);
+    const over = () => this._coverFrac(pitch, v, ty) + (this._sightClear(pitch, v, ty) ? 0 : 1);
+    this._kcOk = true;
+    const here = over();
     if (here <= 0.02) return 1;
     const kMin = Math.max(DOLLY_MIN, Math.min(1, this.closeMin / Math.max(0.1, c.dist)));
     let best = 1,
       bestOver = here - 0.08;
     for (let k = 0.92; k >= kMin - 1e-6; k -= 0.06) {
       v.dist = c.dist * k;
-      const o = this._coverFrac(pitch, v, ty);
+      const o = over();
       if (o <= 0.02) return k;
       if (o < bestOver) {
         bestOver = o;
         best = k;
       }
     }
+    this._kcOk = false;
     if (best < 1) return best;
     // nothing in front of the target clears it (the target stands in a
     // cleft, the wall beside it as high as the eye): the eye backs out
     // along the line of sight, up to DOLLY_MAX, until it looks over the wall
     for (let k = 1.15; k <= DOLLY_MAX + 1e-6; k += 0.15) {
       v.dist = c.dist * k;
-      const o = this._coverFrac(pitch, v, ty);
-      if (o <= 0.02) return k;
+      const o = over();
+      if (o <= 0.02) {
+        this._kcOk = true;
+        return k;
+      }
       if (o < bestOver) {
         bestOver = o;
         best = k;
       }
     }
     return best;
+  }
+  // (round 41) Ease one of the close camera's own moves toward what the
+  // terrain asks for (see NEED_DT): ch 'L' is the lift (trouble when more
+  // is needed), 'K' the share of the way the eye slides in (trouble when
+  // less). Trouble is answered once it has stood for HOLD_T, eased in at
+  // rate 5 and no faster than max per second; the move eases back at rate 2
+  // once the trouble has been gone for SETTLE_T. A snap takes it at once.
+  _ease(cur, need, dt, snap, ch) {
+    const T = this._easeT || (this._easeT = { L: 0, K: 0, Lb: 0, Kb: 0 });
+    if (cur == null || snap) {
+      T[ch] = T[ch + 'b'] = 0;
+      return need;
+    }
+    const L = ch === 'L';
+    const eps = 0.004;
+    const trouble = L ? need > cur + eps : need < cur - eps;
+    const relief = L ? need < cur - eps : need > cur + eps;
+    if (trouble) {
+      T[ch + 'b'] = 0;
+      T[ch] += dt;
+      if (T[ch] <= HOLD_T) return cur;
+      const max = (L ? LIFT_RATE : 0.6) * dt;
+      const step = (need - cur) * (1 - Math.exp(-dt * 5));
+      return cur + Math.max(-max, Math.min(max, step));
+    }
+    T[ch] = 0;
+    if (!relief) {
+      T[ch + 'b'] = 0;
+      return cur;
+    }
+    T[ch + 'b'] += dt;
+    if (T[ch + 'b'] <= SETTLE_T) return cur;
+    return cur + (need - cur) * (1 - Math.exp(-dt * 2));
   }
   // Where a creature or craft is drawn this frame: between its last two
   // ticks (px, pz -> x, z) by the share of the next tick already run, as
@@ -777,16 +839,50 @@ export class CameraRig {
     // (round 39) Close in, a frame covered by near terrain may lift past
     // LIFT_MAX to PITCH_MAX, and what neither the lift nor a turn clears the
     // eye slides in past (_coverDolly).
+    // (round 41) the age of the follow, for its calm start
+    if (f !== this._fRef) {
+      this._fRef = f;
+      this._fAge = 0;
+    } else this._fAge = (this._fAge || 0) + dt;
+    const snap = dt >= 1;
     if (c.dist < 30) {
       const near = c.dist < 16;
       const ty = this.target.y;
-      let r = this._liftAt(pitch, c, ty, near);
-      if (near && this._swing(pitch, c, ty, r, dt)) r = this._liftAt(pitch, c, ty, near);
-      const need = r.lift;
-      if (this._lift == null) this._lift = need;
-      else this._lift += (need - this._lift) * (1 - Math.exp(-dt * (need > this._lift ? 20 : 2.5)));
+      // what the terrain asks for, worked out at most every NEED_DT (see
+      // NEED_DT): the lift, and the share of the way to slide in
+      const N = this._need || (this._need = { lift: 0, kc: 1, t: 0, acc: 0, fresh: true });
+      N.t -= dt;
+      N.acc += dt;
+      if (snap || N.fresh || N.t <= 0) {
+        const ndt = snap ? 1 : N.acc;
+        N.t = NEED_DT;
+        N.acc = 0;
+        let r = this._liftAt(pitch, c, ty, near);
+        let kc = 1;
+        if (near) {
+          const spoiled = r.bad > 0.02;
+          this._spoilT = spoiled ? (this._spoilT || 0) + ndt : 0;
+          // following, the eye first tries to slide in past what spoils
+          // the view; the view turns only when that cannot clear it
+          // (_swing); otherwise the round-35 order: turn, then slide
+          let turn = true;
+          if (f && spoiled && !snap) {
+            kc = this._coverDolly(pitch + r.lift, c, ty);
+            turn = !this._kcOk;
+          }
+          if (turn && this._swing(pitch, c, ty, r, ndt)) r = this._liftAt(pitch, c, ty, near);
+          if (turn) kc = this._coverDolly(pitch + r.lift, c, ty);
+        }
+        N.lift = r.lift;
+        N.kc = kc;
+        N.fresh = false;
+      }
+      this._lift = this._ease(this._lift, N.lift, dt, snap, 'L');
       pitch = Math.min(Math.max(PITCH_MAX, pitch), pitch + this._lift);
-    } else this._lift = 0;
+    } else {
+      this._lift = 0;
+      if (this._need) this._need.fresh = true;
+    }
     const horiz = Math.cos(pitch) * c.dist;
     const cam = this.camera;
     cam.position.set(
@@ -816,22 +912,21 @@ export class CameraRig {
         while (j > 0.4 && room(j) < 0) j -= 0.05;
         if (j > 0.4) k = j;
       }
+      // (the eye kept out of the ground: in at once, back out slowly)
+      if (this._kRoom == null || k < this._kRoom || snap) this._kRoom = k;
+      else this._kRoom += (k - this._kRoom) * (1 - Math.exp(-dt * 2.5));
       // (round 39) terrain still covering the frame at the pitch and yaw
       // the view settled on (no turn clears it, or the player holds the
-      // yaw): the eye slides in along the line of sight, past the slope
-      if (c.dist < 16) {
-        const kc = this._coverDolly(pitch, c);
-        k = k < 1 ? Math.min(k, kc) : kc;
-      }
-      // (in at once, back out slowly)
-      if (this._dolly == null || k < this._dolly) this._dolly = k;
-      else this._dolly += (k - this._dolly) * (1 - Math.exp(-dt * 2.5));
+      // yaw): the eye slides in along the line of sight, past the slope.
+      // (round 41) Eased as the lift is (_ease), worked out with it.
+      this._kc = this._ease(this._kc, this._need ? this._need.kc : 1, dt, snap, 'K');
+      this._dolly = Math.min(this._kRoom, this._kc);
       if (Math.abs(this._dolly - 1) > 0.001) P.set(T.x + (P.x - T.x) * this._dolly, T.y + (P.y - T.y) * this._dolly, T.z + (P.z - T.z) * this._dolly);
       const hx = Math.min(W.w - 1, Math.max(0, P.x)),
         hz = Math.min(W.h - 1, Math.max(0, P.z));
       const floor = Math.max(0, W.heightAt(hx, hz)) + 0.8;
       if (P.y < floor) P.y = floor;
-    } else this._dolly = null;
+    } else this._dolly = this._kc = this._kRoom = null;
     if (this.shake > 0) {
       const s = this.shake * 0.35 * Math.min(1, c.dist / 40);
       const t = this._shakeT * 40;
