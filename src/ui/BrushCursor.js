@@ -628,6 +628,14 @@ export class BrushCursor {
     // follows something (the follow camera keeps its own framing)
     if (bus !== this._loopBus) {
       this._loopBus = bus;
+      this._loopFrameT = n >= 2 ? 0.6 : 0;
+    }
+    // (round 39) framed in the free view the HUD leaves (beside the card,
+    // under the top bar, over the dock), measured again for a moment while
+    // the card opens and settles: framed on the screen's middle, the loop lay
+    // under the card and its north stop's name under the age chip
+    if (this._loopFrameT > 0) {
+      this._loopFrameT -= this._dt || 0;
       if (n >= 2 && !g.cameraRig.follow) this._frameLoop(pts);
     }
     const next = stops && bus.mission.goal?.at === 'stop' ? bus.mission.goal.i : null;
@@ -705,11 +713,39 @@ export class BrushCursor {
     }
     const cam = rig.camera;
     const tanH = Math.tan(((cam.fov || 38) * Math.PI) / 360);
-    const asp = cam.aspect || 1;
     // the loop's radius, with room for the stop names over it
     const R = Math.hypot(x1 - x0, z1 - z0) / 2 + 1.5;
-    const d = THREE.MathUtils.clamp((R / (tanH * Math.min(1, asp))) * 1.05, 14, 70);
-    rig.set((x0 + x1) / 2, (z0 + z1) / 2, d, THREE.MathUtils.radToDeg(rig.goal.yaw), null, false);
+    // (round 39) the free view rectangle (CSS px): the loop fits inside it,
+    // its width across and its depth, foreshortened by the pitch, up and down
+    const W = innerWidth,
+      H = innerHeight;
+    let vr = null;
+    try {
+      vr = this.game.ui?.enabled ? this.game.ui.visibleRect() : null;
+    } catch {
+      vr = null;
+    }
+    if (!vr || !(W > 0 && H > 0)) vr = { left: 0, top: 0, right: W || 1, bottom: H || 1 };
+    const rw = Math.max(120, vr.right - vr.left),
+      rh = Math.max(120, vr.bottom - vr.top);
+    let d = 14;
+    for (let i = 0; i < 3; i++) {
+      const sp = Math.sin(rig.pitchFor(d));
+      d = THREE.MathUtils.clamp(Math.max((R * H) / (tanH * rw), (R * sp * H) / (tanH * rh)) * 1.08, 14, 70);
+    }
+    // the loop's middle on the rectangle's middle: the target moves by the
+    // rectangle's offset from the screen's middle, at the target's distance
+    const sp = Math.max(0.3, Math.sin(rig.pitchFor(d)));
+    const k = (2 * d * tanH) / H; // world units per px at the target
+    const ox = (W / 2 - (vr.left + vr.right) / 2) * k,
+      oy = (((vr.top + vr.bottom) / 2 - H / 2) * k) / sp;
+    const yaw = rig.goal.yaw,
+      sy = Math.sin(yaw),
+      cy = Math.cos(yaw);
+    // right on screen (cos, -sin) and away from the eye on the ground (-sin, -cos)
+    const tx = (x0 + x1) / 2 + cy * ox - sy * oy,
+      tz = (z0 + z1) / 2 - sy * ox - cy * oy;
+    rig.set(tx, tz, d, THREE.MathUtils.radToDeg(yaw), null, false);
   }
 
   update(dt) {
