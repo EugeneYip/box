@@ -169,6 +169,11 @@ const BORE = 5;
 const PORTAL_LEN = 0.6;
 // (round 37) the shortest bore (tiles under cover); a shorter one is filled
 const BORE_MIN = 2;
+// (round 41) the ground over a mouth, within PORTAL_LEN of where the line
+// goes under, stands this many times a bore's cover over the line: over
+// the headwall's arch (InfraRenderer._mouthGroup: rail about 0.26 over the
+// bed, a highway's about 0.38 over its deck)
+const MOUTH_K = 1.3;
 // (round 39) no bore's mouth opens within this far of the water (tiles)
 const MOUTH_WET = 1.3;
 // where a level sits between the all-cut (0) and the all-fill (1) profile:
@@ -328,6 +333,22 @@ function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep, wetG
       // cut: its two headwalls stood back to back a tile apart on a narrow
       // ridge (the last pass keeps it a bore rather than leave the line
       // under the ground)
+      // (round 41) the ground over a mouth stands over its arch: from where
+      // the line goes under, the ground must rise MOUTH_K times a bore's
+      // cover over it (the headwall's arch and a little earth over it)
+      // within PORTAL_LEN; where it never does, the bore is filled like a
+      // short one (round 40: the cover a bore needed, less than its arch's
+      // height, so a headwall stood with its arch over the meadow behind
+      // it, a free-standing wall with no hill)
+      let aA = a,
+        bA = b;
+      if (bl > 0) {
+        const arch = cover * MOUTH_K;
+        while (aA <= b && gc[aA] - y[aA] < arch) aA++;
+        while (bA >= a && gc[bA] - y[bA] < arch) bA--;
+        if (aA > bA && !last) bl = 0;
+        if (aA > bA) (aA = a), (bA = b);
+      }
       if (bl >= BORE_MIN || (last && bl > 0)) {
         for (let m = a; m <= b; m++) tun[m] = 1;
         anyTun = true;
@@ -335,10 +356,11 @@ function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep, wetG
         // bore, are at most PORTAL_LEN long (the mouth stands at their outer
         // end, InfraRenderer); past that the line comes up to the ground
         // (round 33: a covered way ran for many tiles over a gentle hillside
-        // like a grey pipe)
+        // like a grey pipe). Round 41: measured to where the ground stands
+        // over the arch (aA, bA), not to the first point with a bore's cover
         for (const [from, to, st] of [
-          [a - 1, i - 1, -1],
-          [b + 1, j, 1],
+          [aA - 1, i - 1, -1],
+          [bA + 1, j, 1],
         ]) {
           let d = 0;
           for (let m = from; m !== to; m += st) {

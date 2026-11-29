@@ -55,6 +55,11 @@ const VIADUCT = EMB_MAX;
 const PIER_GAP = 1.6; // tiles between a bridge's piers
 // (round 39) a rail bank's run across per unit of fall (its slope)
 const BANK_RUN = 0.8;
+// (round 41) a bridge runs on over a bank standing more than ABUT_H over
+// the ground and ends on a stone abutment; a stretch of bank shorter than
+// BANK_MIN (tiles) between two bridges is bridged
+const ABUT_H = 0.1,
+  BANK_MIN = 1.3;
 // (round 35) ground edits are applied to the tracks they touch at most this
 // often (ms)
 const EDIT_GAP = 2500;
@@ -71,11 +76,13 @@ const EMIT_MS = 10;
 // (tiles) share one headwall (round 39: wider along and across, and turned
 // up to about 40 degrees apart, at levels at most MOUTH_DY apart; round
 // 38's pair a tile apart, one a little ahead of the other, kept two
-// headwalls whose wing walls zigzagged)
-const MOUTH_LAT = 2.3,
-  MOUTH_ALONG = 1.25,
+// headwalls whose wing walls zigzagged; round 41: wider again, up to about
+// three tiles across, as two lines going under one hillside side by side,
+// a rail line and a guideway say, stood two separate headwalls apart)
+const MOUTH_LAT = 3.3,
+  MOUTH_ALONG = 1.5,
   MOUTH_DOT = 0.75,
-  MOUTH_DY = 0.6;
+  MOUTH_DY = 1.2;
 // (round 39) a highway run's end: its centre dips this far under the
 // ground there and ramps up at the road's approach grade; over its last
 // HW_END_T tiles the deck turns to lie on the ground across, its edges
@@ -425,6 +432,38 @@ export class InfraRenderer {
         hide,
         elevated ? 'maglev' : 'rail',
       );
+    // (round 41) which steps ride on a bridge: over the water, or where the
+    // bed stands higher than an embankment at a toe; a bridge runs on over
+    // a bank that stands more than ABUT_H over the ground beside it, and a
+    // stretch of bank shorter than BANK_MIN between two bridges is bridged
+    // too; where a bridge meets the bank or the ground a stone abutment
+    // closes its end (round 40: the bank tapered from a bridge's deck down
+    // to the ground as a long dark wedge, and short banks between two
+    // spans stood out beside the girders as brown flaps)
+    const BR = new Uint8Array(n);
+    if (!elevated) {
+      for (let i = 0; i + 1 < n; i++) {
+        const ha = Y[i].y - Y[i].g,
+          hb = Y[i + 1].y - Y[i + 1].g;
+        BR[i] = Y[i].wet || Y[i + 1].wet || Math.max(ha, hb, BK[i].hi, BK[i + 1].hi) > VIADUCT ? 1 : 0;
+      }
+      const high = (i) => Math.max(Y[i].y - Math.max(Y[i].g, SEA_LEVEL), Y[i + 1].y - Math.max(Y[i + 1].g, SEA_LEVEL)) > ABUT_H;
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 1; i + 1 < n; i++) if (!BR[i] && BR[i - 1] && high(i) && !(hide && hide[i + 1])) BR[i] = 1;
+        for (let i = n - 3; i >= 0; i--) if (!BR[i] && BR[i + 1] && high(i) && !(hide && hide[i])) BR[i] = 1;
+      }
+      for (let i = 0; i + 1 < n; ) {
+        if (BR[i]) {
+          i++;
+          continue;
+        }
+        let j = i,
+          len = 0;
+        while (j + 1 < n && !BR[j]) len += Math.min(3, Math.hypot(P[j * 2 + 2] - P[j * 2], P[j * 2 + 3] - P[j * 2 + 1])), j++;
+        if (i > 0 && j + 1 < n && BR[i - 1] && BR[j] && len < BANK_MIN) for (let m = i; m < j; m++) BR[m] = 1;
+        i = j;
+      }
+    }
     let arc = 0,
       lastPier = -1e9,
       lastPillar = -1e9;
@@ -463,8 +502,14 @@ export class InfraRenderer {
       far.push(ax, ya + 0.02, az, bx, yb + 0.02, bz);
       const ha = ya - Y[i].g,
         hb = yb - Y[i + 1].g;
-      const bridge = Y[i].wet || Y[i + 1].wet || Math.max(ha, hb, BK[i].hi, BK[i + 1].hi) > VIADUCT;
+      const bridge = !!BR[i];
       const sw = a0 < swLen;
+      // (round 41) a stone abutment where a bridge ends on dry ground
+      for (const [k, other] of [
+        [i, i - 1],
+        [i + 1, i + 1],
+      ])
+        if (bridge && other >= 0 && other + 1 < n && !BR[other] && !Y[k].wet && !(hide && hide[k])) this._abutment(E, S[k], Y[k].y, BK[k], k === i ? 1 : -1);
       // (across a town's core: a concrete viaduct over the streets, its
       // piers on T-heads, parapets either side)
       const town = seg.core && (seg.core[i] || seg.core[i + 1]);
@@ -803,6 +848,35 @@ export class InfraRenderer {
       out.hi = Math.max(out.hi, y - g);
     }
     return out;
+  }
+  // (round 41) A bridge's stone abutment at point Sm [x, z, tx, tz] of a
+  // line whose bed's top is at y, banks K (_banks), the bridge on the side
+  // `on` (+1: along the line's heading): a wall across the line from the
+  // ground up to just under the bed, as wide as the girders at its top and
+  // as the bank's toes at its foot, its back face at the point and its face
+  // under the bridge's end, with a pale coping
+  _abutment(E, Sm, y, K, on) {
+    const [x, z, tx, tz] = Sm;
+    const { nx, nz } = K;
+    const TH = 0.14;
+    const top = y - 0.004;
+    const wt = DECK_W * 0.7;
+    const gl = Math.max(this._h(x + nx * (K.oL + 0.04), z + nz * (K.oL + 0.04)), SEA_LEVEL),
+      gr = Math.max(this._h(x - nx * (K.oR + 0.04), z - nz * (K.oR + 0.04)), SEA_LEVEL),
+      gc = Math.max(this._h(x, z), SEA_LEVEL);
+    if (top - Math.min(gl, gr, gc) < 0.03) return;
+    const wl = Math.max(wt, K.oL + 0.04),
+      wr = Math.max(wt, K.oR + 0.04);
+    for (const d of [0, TH * on]) {
+      const cx = x + tx * d,
+        cz = z + tz * d;
+      E.quad([cx + nx * wt, top, cz + nz * wt], [cx - nx * wt, top, cz - nz * wt], [cx - nx * wr, gr - 0.12, cz - nz * wr], [cx + nx * wl, gl - 0.12, cz + nz * wl], COL.portal);
+    }
+    // its top and its two slanting ends
+    const o = TH * on;
+    E.quad([x + nx * wt, top, z + nz * wt], [x - nx * wt, top, z - nz * wt], [x - nx * wt + tx * o, top, z - nz * wt + tz * o], [x + nx * wt + tx * o, top, z + nz * wt + tz * o], COL.coping);
+    E.quad([x + nx * wt, top, z + nz * wt], [x + nx * wt + tx * o, top, z + nz * wt + tz * o], [x + nx * wl + tx * o, gl - 0.12, z + nz * wl + tz * o], [x + nx * wl, gl - 0.12, z + nz * wl], COL.portal);
+    E.quad([x - nx * wt, top, z - nz * wt], [x - nx * wt + tx * o, top, z - nz * wt + tz * o], [x - nx * wr + tx * o, gr - 0.12, z - nz * wr + tz * o], [x - nx * wr, gr - 0.12, z - nz * wr], COL.portal);
   }
   // which side a branch turns to (+1 right, -1 left of its first direction)
   _turnSide(P) {
