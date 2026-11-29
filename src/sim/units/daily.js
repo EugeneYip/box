@@ -1632,6 +1632,11 @@ export function installDaily(Units) {
   P._dailyTick = function () {
     const civ = this.game.civ;
     if (!civ?.kingdoms || typeof civ.warCount !== 'function') return;
+    // (round 39) the places and lean times of towns that are gone are
+    // forgotten (each held the town's homes and workplaces)
+    if ((this._dlPrune = (this._dlPrune || 0) + 1) % 10 === 0) {
+      for (const M of [this._dlV, this._leanMap]) if (M) for (const id of M.keys()) if (!civ.villages?.[id]?.alive) M.delete(id);
+    }
     const W = this._warWas || (this._warWas = new Map());
     const now = this.game.time.total;
     for (const k of civ.kingdoms) {

@@ -920,8 +920,11 @@ export class Units {
     const w = this.game.world;
     x = Math.min(w.w - 0.05, Math.max(0.05, x));
     z = Math.min(w.h - 0.05, Math.max(0.05, z));
-    const [sx, sy] = w.tileOf(u.x, u.z);
-    const [gx, gy] = w.tileOf(x, z);
+    // (round 39: w.tileOf written out, no arrays made per walk)
+    const sx = w.clampTx(Math.floor(u.x)),
+      sy = w.clampTy(Math.floor(u.z));
+    const gx = w.clampTx(Math.floor(x)),
+      gy = w.clampTy(Math.floor(z));
     u.target = { x, z };
     u.blockedT = 0;
     u._wantPath = false;
@@ -942,8 +945,10 @@ export class Units {
     if (u._far) this._pathBudgetFar--;
     else this._pathBudget--;
     u._wantPath = false;
-    const [sx, sy] = w.tileOf(u.x, u.z);
-    const [gx, gy] = w.tileOf(u.target.x, u.target.z);
+    const sx = w.clampTx(Math.floor(u.x)),
+      sy = w.clampTy(Math.floor(u.z));
+    const gx = w.clampTx(Math.floor(u.target.x)),
+      gy = w.clampTy(Math.floor(u.target.z));
     // (round 25) the tests of _pathable and _pathCost, with the world's
     // tables looked up once per search instead of once per tile (the same
     // answers; a search asks thousands of times)
@@ -1151,12 +1156,15 @@ export class Units {
     let nx = u.x + (dx / d) * stepLen,
       nz = u.z + (dz / d) * stepLen;
     if ((nx < 0 || nx >= W) && geoWrapOn(w)) nx = (nx + W) % W; // across the Round world's seam
-    const clx = (v) => (v < 0 ? 0 : v >= W ? W - 1 : v | 0),
-      clz = (v) => (v < 0 ? 0 : v >= Hh ? Hh - 1 : v | 0);
-    if (!this.canStand(u, clx(nx), clz(nz))) {
+    // (round 39: tile clamps written out, no closures made per step)
+    const cnx = nx < 0 ? 0 : nx >= W ? W - 1 : nx | 0,
+      cnz = nz < 0 ? 0 : nz >= Hh ? Hh - 1 : nz | 0;
+    if (!this.canStand(u, cnx, cnz)) {
       // slide along the obstacle
-      if (this.canStand(u, clx(nx), clz(u.z))) nz = u.z;
-      else if (this.canStand(u, clx(u.x), clz(nz))) nx = u.x;
+      const cux = u.x < 0 ? 0 : u.x >= W ? W - 1 : u.x | 0,
+        cuz = u.z < 0 ? 0 : u.z >= Hh ? Hh - 1 : u.z | 0;
+      if (this.canStand(u, cnx, cuz)) nz = u.z;
+      else if (this.canStand(u, cux, cnz)) nx = u.x;
       else {
         u.blockedT += dt;
         u.moving = false;
@@ -1176,10 +1184,12 @@ export class Units {
     // steps at high speed) carries on along the path past the waypoint it
     // reached, instead of stopping there until its next update
     let rest = u.spd * facing * dt - stepLen;
-    if (rest > 0.03 && stepLen >= d - 1e-4 && u.path) this._carryOn(u, rest, clx, clz);
+    if (rest > 0.03 && stepLen >= d - 1e-4 && u.path) this._carryOn(u, rest);
   }
-  _carryOn(u, rest, clx, clz) {
+  _carryOn(u, rest) {
     const w = this.game.world;
+    const W = w.w,
+      Hh = w.h;
     for (let hop = 0; hop < 6 && rest > 0.03 && u.path && u.pathIdx < u.path.length - 1; hop++) {
       u.pathIdx++;
       const i = u.path[u.pathIdx];
@@ -1197,7 +1207,7 @@ export class Units {
       const st = Math.min(d, rest);
       const nx = u.x + (dx / d) * st,
         nz = u.z + (dz / d) * st;
-      if (!this.canStand(u, clx(nx), clz(nz))) break;
+      if (!this.canStand(u, nx < 0 ? 0 : nx >= W ? W - 1 : nx | 0, nz < 0 ? 0 : nz >= Hh ? Hh - 1 : nz | 0)) break;
       u.x = nx;
       u.z = nz;
       u.heading = Math.atan2(dx, dz);
