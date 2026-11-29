@@ -95,7 +95,7 @@ export const town = {
     // (a town on the edge of a size or of holding a loop sent its bus and
     // its garbage truck off duty and back every few seconds)
     const now = this.game.time?.total ?? 0;
-    const T = (t._wantT ||= {});
+    const T = (t._townWantT ||= {});
     if (roads >= 10 && pop >= 8) {
       // (round 37: a bus only where its paved streets hold a loop: one with
       // none stood at its first stop until it went off duty)
