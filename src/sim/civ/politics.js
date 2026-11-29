@@ -40,9 +40,12 @@ export const WOUND_YEARS = 5;
 // century in the 200s and 400s, and only 16 realms were left. The crown must
 // be UNION_FROM years old, its alliance UNION_ALLY years old and at opinion
 // UNION_FIRM or more, and the two at peace for UNION_PEACE years)
+// (round 41: 0.08 to 0.06; unions ended 7-12 crowns a run by Year 600, and
+// up to 16 once fewer were conquered, taking most of the one-town realms
+// that were left)
 const UNION_FROM = 60,
   UNION_TO = 120,
-  UNION_P = 0.08,
+  UNION_P = 0.06,
   UNION_FIRM = 60,
   UNION_ALLY = 15,
   UNION_PEACE = 25;
@@ -64,14 +67,19 @@ const UNION_FROM = 60,
 // odds. A small realm (two towns or fewer) that loses a town makes peace at
 // once, the victor sated, so taking such a realm whole needs more than one
 // war, and a crown weighs a war on a two-town realm at TWO_WAR of the usual
-// odds (the world's pace of war is unchanged: _warGap).
+// odds. A last town holds out LAST_HOLD of the time, and a stand made
+// HOLD_MEMORY years ago no longer counts against it (realms of 300-600 years
+// fell once their old stands had worn the odds down), and the world's pace
+// of war counts no more than WAR_REALMS realms (_warGap).
 const SMALL_TRUCE = 25,
   SMALL_TRUCE_MORE = 10,
-  LAST_HOLD = 0.5,
+  LAST_HOLD = 0.6,
   LAST_HOLD_FADE = 0.7,
+  HOLD_MEMORY = 60,
   LONE_WAR = 0.7,
   TWO_WAR = 0.85,
-  ANNEX_YEARS = 100;
+  ANNEX_YEARS = 100,
+  WAR_REALMS = 20;
 
 export const politics = {
   // ---------------------------------------------------------------- kingdoms
@@ -859,8 +867,11 @@ export const politics = {
   // on top), never less often than one in eight years.
   // (round 27: one in 1.5 years per forty realms; 34 wars a century in the
   // 100s on Medium, against 25 in round 24)
+  // (round 41) counted to WAR_REALMS realms at most: with the small realms
+  // holding on, 23-26 stood at Year 600 and wars rose to 26-35 a century;
+  // a world of more realms has no more wars than one of twenty
   _warGap(nAlive) {
-    return (YEAR * 1.5) / Math.max(0.125, nAlive * 0.025);
+    return (YEAR * 1.5) / Math.max(0.125, Math.min(nAlive, WAR_REALMS) * 0.025);
   },
 
   declareWar(a, b, reason = 'border', silent = false) {
@@ -1245,8 +1256,13 @@ export const politics = {
     // that has ended another within ANNEX_YEARS: it takes tribute instead
     const last = K !== old && old.villages.length <= 1 && rw?.reason !== 'god' && !K.player?.name;
     const sated = last && now0 - (K.annexT ?? -1e9) < YEAR * ANNEX_YEARS;
+    // (a stand made HOLD_MEMORY years ago no longer wears the town down)
+    if (last && old.holdouts && now0 - (old.holdT ?? -1e9) > YEAR * HOLD_MEMORY) old.holdouts = 0;
     if (last && (sated || this.rng.chance(LAST_HOLD * Math.pow(LAST_HOLD_FADE, old.holdouts || 0)))) {
-      if (!sated) old.holdouts = (old.holdouts || 0) + 1;
+      if (!sated) {
+        old.holdouts = (old.holdouts || 0) + 1;
+        old.holdT = now0;
+      }
       const inv = old.inventory || {};
       const gold = Math.floor((inv.gold || 0) * 0.5),
         food = Math.floor((inv.food || 0) * 0.3);
