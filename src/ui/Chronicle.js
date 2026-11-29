@@ -22,7 +22,8 @@ export const FILTERS = [
   { id: 'war', name: 'Wars' },
   { id: 'disaster', name: 'Disasters' },
   { id: 'realm', name: 'Realms' },
-  { id: 'settle', name: 'Settlements' },
+  // (round 39) "Towns", not "Settlements": the seventh chip was cut mid-word
+  { id: 'settle', name: 'Towns' },
   { id: 'age', name: 'Ages' },
   // (round 29) "Other" held 64 of 73 entries: technology, trade and daily
   // life have filters of their own
@@ -134,9 +135,12 @@ export class ChroniclePanel {
     this.countEl = el('span', { class: 'ws-side__count', text: '0' });
     this.pills = new Map();
     const pills = el('div', { class: 'ws-chron__filters', role: 'tablist' });
-    // (round 35) the chips sit on up to two rows, the fullest filters first
-    // (one sideways row showed 3 of 7 and hid Technology, 18 entries)
-    this.frows = [el('div', { class: 'ws-chron__frow' }), el('div', { class: 'ws-chron__frow' })];
+    // (round 35) the chips sit on rows, the fullest filters first (one
+    // sideways row showed 3 of 7 and hid Technology, 18 entries)
+    // (round 39) up to four rows: with a seventh filter two rows overflowed,
+    // "Wars" and "Settlements" were cut mid-word, and the split put
+    // Technology 17 on the second row after Other 3
+    this.frows = [0, 1, 2, 3].map((r) => el('div', { class: 'ws-chron__frow', hidden: r > 0 }));
     pills.append(...this.frows);
     for (const f of FILTERS) {
       const b = el(
@@ -270,9 +274,13 @@ export class ChroniclePanel {
     this.syncFilterEdges();
   }
 
-  // (round 35) All first, then the filters with the most entries, on one row
-  // when they fit and else on two rows split where the longer row is
-  // shortest; on a short screen (phone landscape) one sideways row
+  // (round 35) All first, then the filters with the most entries; on a short
+  // screen (phone landscape) one sideways row.
+  // (round 39) The chips keep that reading order and wrap row after row,
+  // as many as fit on each (up to four rows; past that the last row scrolls
+  // sideways). Round 35 let any chip move to the second row: with seven
+  // filters no two-row split fit, and the one picked put Technology 17 on
+  // the second row after Other 3, with Wars and Settlements cut off.
   layoutPills() {
     if (!this.open || !this.frows) return;
     const counts = this.counts || {};
@@ -281,8 +289,8 @@ export class ChroniclePanel {
       .sort((a, b) => (a[0] === 'all' ? -1 : b[0] === 'all' ? 1 : (counts[b[0]] || 0) - (counts[a[0]] || 0) || a[1] - b[1]))
       .map(([id]) => id);
     const box = this.pillRow.clientWidth;
-    const twoRows = innerHeight > 500;
-    const key = `${order.join(',')}|${order.map((id) => String(counts[id] || 0).length).join('')}|${box}|${twoRows}`;
+    const maxRows = innerHeight > 500 ? this.frows.length : 1;
+    const key = `${order.join(',')}|${order.map((id) => String(counts[id] || 0).length).join('')}|${box}|${maxRows}`;
     if (key === this._pillKey) return;
     this._pillKey = key;
     const chips = order.map((id) => this.pills.get(id));
@@ -290,35 +298,16 @@ export class ChroniclePanel {
     this.frows[0].append(...chips);
     const gap = 4;
     const w = chips.map((b) => b.offsetWidth);
-    const n = chips.length;
-    const total = w.reduce((s, x) => s + x, 0) + gap * Math.max(0, n - 1);
-    // the second row's chips, as a bit mask (All always on the first row);
-    // each row keeps the count order, and of the splits whose longer row is
-    // shortest the one keeping the fuller filters on the first row wins
-    let mask = 0;
-    if (twoRows && total > box && n > 1) {
-      let best = Infinity;
-      // (bit 0 is All: odd masks would move it, so they are skipped)
-      for (let m = 2; m < 1 << n; m += 2) {
-        let a = 0,
-          b = 0,
-          na = 0,
-          nb = 0,
-          rank = 0;
-        for (let i = 0; i < n; i++)
-          if (m & (1 << i)) (b += w[i]), nb++, (rank += n - i);
-          else (a += w[i]), na++;
-        const longer = Math.max(a + gap * Math.max(0, na - 1), b + gap * Math.max(0, nb - 1));
-        // past the box a row scrolls: a fit comes first, then the fuller
-        // filters up top, then the shorter longer row
-        const cost = (longer > box ? 1e6 + longer * 100 : 0) + rank * 10 + longer * 0.01;
-        if (cost < best) (best = cost), (mask = m);
-      }
+    let r = 0,
+      used = 0;
+    for (let i = 0; i < chips.length; i++) {
+      if (i > 0 && box > 0 && used + gap + w[i] > box && r < maxRows - 1) (r++, (used = 0));
+      else if (i > 0) used += gap;
+      used += w[i];
+      if (r > 0) this.frows[r].append(chips[i]);
+      this.frows[r].hidden = false;
     }
-    const second = chips.filter((_, i) => mask & (1 << i));
-    this.frows[0].append(...chips.filter((_, i) => !(mask & (1 << i))));
-    this.frows[1].append(...second);
-    this.frows[1].hidden = !second.length;
+    for (let j = r + 1; j < this.frows.length; j++) this.frows[j].hidden = true;
   }
 
   // which ends of the filter row hide more chips (arrow and fade on that side)
