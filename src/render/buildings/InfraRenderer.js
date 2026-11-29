@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SEA_LEVEL } from '../../world/constants.js';
 import { BUILDING, VEHICLE } from '../../core/scale.js';
-import { hwPoint, EMB_MAX, TUN_COVER, HW_COVER } from '../../sim/civ/modern.js';
+import { hwPoint, hwJoin, EMB_MAX, TUN_COVER, HW_COVER, GRADE } from '../../sim/civ/modern.js';
 import { GeoBuilder } from './geom.js';
 import { pylonModel, PYLON_ARMS, substationModel, SUB_ARM_Y } from './modernModels.js';
 
@@ -53,6 +53,8 @@ const WIRE_D = 75; // wires drawn up to here (past it: pylons only, no dark scra
 // 0.12, so the line rode red girders over every dip)
 const VIADUCT = EMB_MAX;
 const PIER_GAP = 1.6; // tiles between a bridge's piers
+// (round 39) a rail bank's run across per unit of fall (its slope)
+const BANK_RUN = 0.8;
 // (round 35) ground edits are applied to the tracks they touch at most this
 // often (ms)
 const EDIT_GAP = 2500;
@@ -66,13 +68,27 @@ const EDIT_CELL = 2,
 const CHUNK = 64;
 const EMIT_MS = 10;
 // (round 37) mouths facing the same way closer than this across and along
-// (tiles) share one headwall
-const MOUTH_LAT = 1.8,
-  MOUTH_ALONG = 0.5;
+// (tiles) share one headwall (round 39: wider along and across, and turned
+// up to about 40 degrees apart, at levels at most MOUTH_DY apart; round
+// 38's pair a tile apart, one a little ahead of the other, kept two
+// headwalls whose wing walls zigzagged)
+const MOUTH_LAT = 2.3,
+  MOUTH_ALONG = 1.25,
+  MOUTH_DOT = 0.75,
+  MOUTH_DY = 0.6;
+// (round 39) a highway run's end: its centre dips this far under the
+// ground there and ramps up at the road's approach grade; over its last
+// HW_END_T tiles the deck turns to lie on the ground across, its edges
+// HW_SKIN over it
+const HW_DIP = 0.06,
+  HW_RAMP_G = GRADE.road * 1.5,
+  HW_END_T = 1.0,
+  HW_SKIN = 0.012;
 
 const COL = {
   ballast: 0x6c6a66,
-  ballast2: 0x585550,
+  // (round 39: a shade lighter, an earthen bank, not a dark skirt)
+  ballast2: 0x6f685e,
   sleeper: 0x3a2b21,
   rail: 0xe4e8ee,
   deck: 0x5a5e64,
@@ -373,6 +389,27 @@ export class InfraRenderer {
       return { g: h, wet: h < SEA_LEVEL, y, deck: ys ? ys[i] : Math.max(h, SEA_LEVEL) + MAG_Y };
     });
     if (elevated) seg._deck = [Y[0].deck, Y[Y.length - 1].deck];
+    // (round 39) a rail bed's banks, worked out at each point across the
+    // line (its own normal, so the banks of two steps meet on a curve) and
+    // down to the ground on each side: on a side slope the bank on the low
+    // side runs on down the slope to its toe; a bed standing higher than an
+    // embankment over the lowest ground across it rides on a bridge (round
+    // 38: each step's banks fell only as far as the ground under the
+    // track's centre, so on a bank above a valley they hung in the air as a
+    // row of dark flaps, and as black wedges where a viaduct met the bank)
+    const BK = elevated
+      ? null
+      : S.map(([x, z, tx, tz], i) => {
+          // (beside the seam of a round world: the step on this side of it)
+          if (Math.abs(P[Math.min(n - 1, i + 1) * 2] - P[Math.max(0, i - 1) * 2]) > 40) {
+            const j = i + 1 < n && Math.abs(P[i * 2 + 2] - x) <= 40 ? i + 1 : i - 1;
+            const dx = (P[j * 2] - x) * (j > i ? 1 : -1),
+              dz = (P[j * 2 + 1] - z) * (j > i ? 1 : -1);
+            const L = Math.hypot(dx, dz) || 1;
+            (tx = dx / L), (tz = dz / L);
+          }
+          return this._banks(x, z, tx, tz, Y[i].y);
+        });
     // (round 35) the mouths first: they mark the points behind them, whose
     // track is out of sight under the hill and not drawn
     const hide = tun ? new Uint8Array(n) : null;
@@ -426,7 +463,7 @@ export class InfraRenderer {
       far.push(ax, ya + 0.02, az, bx, yb + 0.02, bz);
       const ha = ya - Y[i].g,
         hb = yb - Y[i + 1].g;
-      const bridge = Y[i].wet || Y[i + 1].wet || Math.max(ha, hb) > VIADUCT;
+      const bridge = Y[i].wet || Y[i + 1].wet || Math.max(ha, hb, BK[i].hi, BK[i + 1].hi) > VIADUCT;
       const sw = a0 < swLen;
       // (across a town's core: a concrete viaduct over the streets, its
       // piers on T-heads, parapets either side)
@@ -453,18 +490,17 @@ export class InfraRenderer {
         }
       } else if (!sw) {
         // ballast: a low trapezoid bed, its sides running down to the ground
-        // where it rides on an embankment
-        const T1a = [ax + px * BAL_T, ya, az + pz * BAL_T],
-          T2a = [ax - px * BAL_T, ya, az - pz * BAL_T],
-          T1b = [bx + px * BAL_T, yb, bz + pz * BAL_T],
-          T2b = [bx - px * BAL_T, yb, bz - pz * BAL_T];
+        // on either side where it rides on an embankment (round 39: each
+        // side to its own toe, see _banks)
+        const A = BK[i],
+          B = BK[i + 1];
+        const T1a = [ax + A.nx * BAL_T, ya, az + A.nz * BAL_T],
+          T2a = [ax - A.nx * BAL_T, ya, az - A.nz * BAL_T],
+          T1b = [bx + B.nx * BAL_T, yb, bz + B.nz * BAL_T],
+          T2b = [bx - B.nx * BAL_T, yb, bz - B.nz * BAL_T];
         E.quad(T1a, T1b, T2b, T2a, COL.ballast);
-        const da = Math.max(BAL_H, ha + 0.03),
-          db = Math.max(BAL_H, hb + 0.03);
-        const wa = BAL_B + (da - BAL_H) * 1.2,
-          wb = BAL_B + (db - BAL_H) * 1.2;
-        E.quad([ax + px * wa, ya - da, az + pz * wa], [bx + px * wb, yb - db, bz + pz * wb], T1b, T1a, COL.ballast2);
-        E.quad([ax - px * wa, ya - da, az - pz * wa], [bx - px * wb, yb - db, bz - pz * wb], T2b, T2a, COL.ballast2);
+        E.quad([ax + A.nx * A.oL, A.yL, az + A.nz * A.oL], [bx + B.nx * B.oL, B.yL, bz + B.nz * B.oL], T1b, T1a, COL.ballast2);
+        E.quad([ax - A.nx * A.oR, A.yR, az - A.nz * A.oR], [bx - B.nx * B.oR, B.yR, bz - B.nz * B.oR], T2b, T2a, COL.ballast2);
       }
       // sleepers, three per step (none over the switch: the trunk's serve)
       if (!sw)
@@ -532,7 +568,11 @@ export class InfraRenderer {
         }
         // (a bore that runs on to the end of the stretch opens on the next)
         if (m + step < 0 || m + step >= n) continue;
-        if (g[m] < SEA_LEVEL + 0.02 || g[m + step] < SEA_LEVEL + 0.02) continue;
+        // (never in the water; round 39: a bridge may run up to a headwall
+        // on the shore, which round 38 left out, the deck stopping at the
+        // rock: the sim keeps mouths back from the water, MOUTH_WET, so
+        // this is rare)
+        if (g[m] < SEA_LEVEL + 0.02) continue;
         this._mouth(E, S[m], y[m], step, half, cover, kind);
       }
       i = j;
@@ -567,8 +607,8 @@ export class InfraRenderer {
           B = D[j];
         const dx = B.x - A.x,
           dz = B.z - A.z;
-        if (Math.abs(dx) > 3 || Math.abs(dz) > 3) continue;
-        if (A.tx * B.tx + A.tz * B.tz < 0.85) continue;
+        if (Math.abs(dx) > 3 || Math.abs(dz) > 3 || Math.abs(B.y - A.y) > MOUTH_DY) continue;
+        if (A.tx * B.tx + A.tz * B.tz < MOUTH_DOT) continue;
         if (Math.abs(dx * A.tx + dz * A.tz) > MOUTH_ALONG || Math.abs(dx * -A.tz + dz * A.tx) > MOUTH_LAT) continue;
         par[find(j)] = find(i);
       }
@@ -703,6 +743,8 @@ export class InfraRenderer {
       const bx = ax + dx * f,
         bz = az + dz * f;
       const gb = this._h(bx, bz);
+      // (round 39: never out over the water)
+      if (gb < SEA_LEVEL + 0.02) continue;
       const yb = Math.min(top - 0.05, Math.max(gb, y0) + 0.06);
       let buried = 0;
       for (const t of [0.35, 0.65, 1]) if (this._h(ax + dx * f * t, az + dz * f * t) > ya + (yb - ya) * t - 0.03) buried++;
@@ -729,6 +771,38 @@ export class InfraRenderer {
       // the coping: a flat stone top a little wider than the wall
       E.bar(ax, az, bx + (bx - ax) * (0.02 / L), bz + (bz - az) * (0.02 / L), ya + 0.025, yb + 0.025, WT + 0.03, 0.03, COL.coping);
     }
+  }
+  // (round 39) A rail bed's banks at a point (x, z) of a line heading (tx,
+  // tz) with its bed's top at y: the normal across it (nx, nz: the left),
+  // and for each side how far out its toe stands and how high (oL, yL, oR,
+  // yR). A bank falls from the bed's edge at a steep earthwork's slope
+  // (BANK_RUN across a unit down; round 38's 1.2 lay almost flat on a side
+  // slope, a dark mat over the grass)
+  // until it meets the ground on that side, out to at most an
+  // embankment's reach; hi: the most the bed stands over the ground at a
+  // toe (past an embankment's height the line rides on a bridge instead)
+  _banks(x, z, tx, tz, y) {
+    const nx = -tz,
+      nz = tx;
+    const OMAX = BAL_B + VIADUCT * BANK_RUN * 1.05;
+    const out = { nx, nz, oL: BAL_B, yL: y - BAL_H, oR: BAL_B, yR: y - BAL_H, hi: -Infinity };
+    for (const s of [1, -1]) {
+      let o = BAL_B,
+        g = 0;
+      for (let k = 0; k < 4; k++) {
+        g = this._h(x + nx * o * s, z + nz * o * s);
+        const d = Math.max(BAL_H, y - g + 0.03);
+        const o2 = Math.min(OMAX, BAL_B + (d - BAL_H) * BANK_RUN);
+        if (Math.abs(o2 - o) < 0.01) break;
+        o = o2;
+      }
+      g = this._h(x + nx * o * s, z + nz * o * s);
+      const foot = y - Math.max(BAL_H, y - Math.max(g, SEA_LEVEL) + 0.03);
+      if (s > 0) (out.oL = o), (out.yL = foot);
+      else (out.oR = o), (out.yR = foot);
+      out.hi = Math.max(out.hi, y - g);
+    }
+    return out;
   }
   // which side a branch turns to (+1 right, -1 left of its first direction)
   _turnSide(P) {
@@ -775,16 +849,24 @@ export class InfraRenderer {
     // the ground (it stood open, a hollow trough seen end on)
     const hb = y - Math.max(this._h(x, z), SEA_LEVEL);
     if (hb > 0.02 && !(seg.tun && seg.tun[i])) {
-      const da = Math.max(BAL_H, hb + 0.03),
-        wa = BAL_B + (da - BAL_H) * 1.2;
-      E.quad([x + px * BAL_T, y, z + pz * BAL_T], [x - px * BAL_T, y, z - pz * BAL_T], [x - px * wa, y - da, z - pz * wa], [x + px * wa, y - da, z + pz * wa], COL.ballast2);
+      // (round 39: down to each side's own toe, as the banks along the line)
+      const K = this._banks(x, z, tx, tz, y);
+      E.quad([x + K.nx * BAL_T, y, z + K.nz * BAL_T], [x - K.nx * BAL_T, y, z - K.nz * BAL_T], [x - K.nx * K.oR, K.yR, z - K.nz * K.oR], [x + K.nx * K.oL, K.yL, z + K.nz * K.oL], COL.ballast2);
     }
-    if (!info?.station) {
-      const po = BAL_T + 0.1; // (beside the ballast)
+    // (round 39) the short platform stands on whichever side of the track
+    // has the ground for it at the bed's level, off the streets and plots
+    // (civ._railPlatSide); with neither, none (round 38: it jutted over a
+    // curb into the street, or stood out of a sea cliff as a pale slab)
+    const side = !info?.station ? (this.game.civ._railPlatSide?.(P, i, atStart ? 1 : -1, y) ?? 1) : 0;
+    if (side) {
+      // (the side is to the left of the line's own heading: out of its
+      // start, that is to the right of the way out)
+      const s = atStart ? -side : side;
+      const po = (BAL_T + 0.1) * s; // (beside the ballast)
       const cx = x - tx * 0.6 + px * po,
         cz = z - tz * 0.6 + pz * po;
       E.bar(cx - tx * 0.5, cz - tz * 0.5, cx + tx * 0.5, cz + tz * 0.5, y + 0.07, y + 0.07, 0.2, 0.09, COL.platform);
-      E.bar(cx - tx * 0.5 - px * 0.09, cz - tz * 0.5 - pz * 0.09, cx + tx * 0.5 - px * 0.09, cz + tz * 0.5 - pz * 0.09, y + 0.072, y + 0.072, 0.015, 0, COL.edge, 0, false);
+      E.bar(cx - tx * 0.5 - px * 0.09 * s, cz - tz * 0.5 - pz * 0.09 * s, cx + tx * 0.5 - px * 0.09 * s, cz + tz * 0.5 - pz * 0.09 * s, y + 0.072, y + 0.072, 0.015, 0, COL.edge, 0, false);
     }
     // the buffer stop: a red beam on two posts across the end of the rails
     E.bar(x - px * GAUGE * 0.75, z - pz * GAUGE * 0.75, x + px * GAUGE * 0.75, z + pz * GAUGE * 0.75, y + 0.1 * TS, y + 0.1 * TS, 0.05 * TS, 0.07 * TS, COL.buffer);
@@ -879,10 +961,60 @@ export class InfraRenderer {
       for (let m = a; m <= b; m++) draw[m] = 1;
       i = j;
     }
+    // (round 39) each drawn run's ends come down to the ground: the deck's
+    // centre ramps down to it at the road's approach grade, and over its
+    // last HW_END_T tiles its cross-section turns from level to lying on
+    // the ground across its width (each edge just over the ground there),
+    // so it meets its street flush on a side slope too (round 38: an end
+    // cut back by the sim or here stood level across, its low edge and
+    // open end over the drop, a raw deck edge in mid-air). Not where a
+    // branch's road runs on into its trunk's (hwJoin), nor in a bore.
+    const endW = new Float32Array(n);
+    const joinA = seg.junction && hwJoin(seg) != null;
+    for (let i = 0; i < n; ) {
+      if (!draw[i]) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < n && draw[j]) j++;
+      for (const [e, st] of [
+        [i, 1],
+        [j - 1, -1],
+      ]) {
+        if ((e === 0 && st > 0 && joinA) || (tun && tun[e])) continue;
+        let d = 0;
+        const t0 = G[e] - HW_DIP;
+        for (let k = e; k >= i && k < j; k += st) {
+          if (k !== e) d += Math.min(3, Math.hypot(C[k][0] - C[k - st][0], C[k][1] - C[k - st][1]));
+          const v = t0 + d * HW_RAMP_G;
+          if (v >= Yh[k]) break;
+          Yh[k] = k === e ? v : Math.max(v, Math.min(Yh[k], G[k] + 0.015));
+        }
+        d = 0;
+        for (let k = e; k >= i && k < j; k += st) {
+          if (k !== e) d += Math.min(3, Math.hypot(C[k][0] - C[k - st][0], C[k][1] - C[k - st][1]));
+          if (d >= HW_END_T) break;
+          const t = 1 - d / HW_END_T;
+          endW[k] = Math.max(endW[k], t * t * (3 - 2 * t));
+        }
+      }
+      i = j;
+    }
     // (a branch's first stretch lies over its trunk's road at the junction:
     // a hair higher there, so the two decks never flicker into each other)
     if (seg.junction)
       for (let i = 0; i < Math.min(n, 10); i++) Yh[i] += 0.006 * (1 - i / 10);
+    // the deck's level at point i, o across (+ left): level across at Yh,
+    // tilted toward the ground's own slope across near a run's end
+    const YL = new Float32Array(n),
+      YR = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const w = endW[i];
+      YL[i] = w ? Yh[i] + (Math.max(GL[i], SEA_LEVEL) + HW_SKIN - Yh[i]) * w : Yh[i];
+      YR[i] = w ? Yh[i] + (Math.max(GR[i], SEA_LEVEL) + HW_SKIN - Yh[i]) * w : Yh[i];
+    }
+    const dy = (i, o) => (YL[i] + YR[i]) * 0.5 + (o / SO) * (YL[i] - YR[i]) * 0.5;
     // the tunnels' mouths (marking the points behind them, not drawn)
     const hide = tun ? new Uint8Array(n) : null;
     if (tun) {
@@ -893,6 +1025,18 @@ export class InfraRenderer {
       for (let i = 0; i < n; i++) t2[i] = tun[i] && hw[i] ? 1 : 0;
       this._portals(E, S, Array.from(Yh), Array.from(Gmax), t2, SO + 0.04, HW_COVER, hide, 'hw');
     }
+    // (round 39) the drawn ends, for the probes: each end of a drawn run out
+    // of a bore, its deck's edges and the ground under them
+    const ends = this._partHwEnds;
+    if (ends)
+      for (let i = 0; i < n; i++) {
+        if (!draw[i] || (hide && hide[i])) continue;
+        const first = i === 0 || !draw[i - 1] || (hide && hide[i - 1]),
+          last = i === n - 1 || !draw[i + 1] || (hide && hide[i + 1]);
+        if (!first && !last) continue;
+        const portal = (first && i > 0 && hide?.[i - 1]) || (last && i < n - 1 && hide?.[i + 1]);
+        ends.push({ x: C[i][0], z: C[i][1], yl: YL[i], yr: YR[i], gl: GL[i], gr: GR[i], gc: G[i], join: i === 0 && joinA, portal: !!portal });
+      }
     // the cross-section at point i, o across (+ left), at height y
     const X = (i, o, y) => [C[i][0] + Nx[i] * o * Mi[i], y, C[i][1] + Nz[i] * o * Mi[i]];
     const wet = (i) => hw[i] === 2 || G[i] < SEA_LEVEL;
@@ -900,8 +1044,9 @@ export class InfraRenderer {
     // fascia over the water
     const foot = (i, side) => {
       const ge = side > 0 ? GL[i] : GR[i];
-      if (wet(i) || ge < SEA_LEVEL) return Yh[i] - 0.14;
-      return Math.min(ge - 0.08, Yh[i] - 0.06);
+      const top = side > 0 ? YL[i] : YR[i];
+      if (wet(i) || ge < SEA_LEVEL) return top - 0.14;
+      return Math.min(ge - 0.08, top - 0.06);
     };
     const HA = HW_W / 2; // the carriageway's half width
     const EL = HW_W * 0.44; // the edge lines
@@ -925,21 +1070,22 @@ export class InfraRenderer {
       const j = i + 1;
       const raised = ya - Gmax[i] > 0.12 || yb - Gmax[j] > 0.12;
       const shoulder = raised ? COL.pier : COL.shoulder;
-      // the deck: shoulder, carriageway, shoulder (one level surface across)
-      E.quad(X(i, SO, ya), X(j, SO, yb), X(j, HA, yb), X(i, HA, ya), shoulder);
-      E.quad(X(i, HA, ya), X(j, HA, yb), X(j, -HA, yb), X(i, -HA, ya), COL.asphalt);
-      E.quad(X(i, -HA, ya), X(j, -HA, yb), X(j, -SO, yb), X(i, -SO, ya), shoulder);
+      // the deck: shoulder, carriageway, shoulder (one surface across)
+      const D = (k, o, up = 0) => X(k, o, dy(k, o) + up);
+      E.quad(D(i, SO), D(j, SO), D(j, HA), D(i, HA), shoulder);
+      E.quad(D(i, HA), D(j, HA), D(j, -HA), D(i, -HA), COL.asphalt);
+      E.quad(D(i, -HA), D(j, -HA), D(j, -SO), D(i, -SO), shoulder);
       // concrete side walls from both edges down into the ground, or a
       // fascia where the deck stands higher than that over the ground
       for (const s of [1, -1]) {
         const bridge = !wet(i) && !wet(j) && (tall(i, s) || tall(j, s));
         const fa = bridge ? ya - FASCIA : foot(i, s),
           fb = bridge ? yb - FASCIA : foot(j, s);
-        E.quad(X(i, s * SO, fa), X(j, s * SO, fb), X(j, s * SO, yb), X(i, s * SO, ya), COL.pier);
+        E.quad(X(i, s * SO, fa), X(j, s * SO, fb), D(j, s * SO), D(i, s * SO), COL.pier);
         // (its underside, so the deck does not read as a paper sheet)
         if (bridge && s > 0) E.quad(X(i, SO, ya - FASCIA), X(j, SO, yb - FASCIA), X(j, -SO, yb - FASCIA), X(i, -SO, ya - FASCIA), COL.viaduct2);
         // a parapet along a bridge or a raised ramp
-        if (raised) E.quad(X(i, s * SO, ya), X(j, s * SO, yb), X(j, s * SO, yb + 0.05), X(i, s * SO, ya + 0.05), COL.viaduct);
+        if (raised) E.quad(D(i, s * SO), D(j, s * SO), D(j, s * SO, 0.05), D(i, s * SO, 0.05), COL.viaduct);
       }
       // slim piers under a bridge's deck, a crosshead under each
       if (!wet(i) && (tall(i, 1) || tall(i, -1)) && i - lastPier >= 5) {
@@ -950,15 +1096,17 @@ export class InfraRenderer {
         E.bar(hx1, hz1, hx2, hz2, ya - FASCIA, ya - FASCIA, PIER_W * 0.8, 0.06, COL.pier);
       }
       // the yellow edge lines and the dashed centre line
-      for (const s of [1, -1]) E.quad(X(i, s * EL + LW, ya + 0.003), X(j, s * EL + LW, yb + 0.003), X(j, s * EL - LW, yb + 0.003), X(i, s * EL - LW, ya + 0.003), COL.edge);
+      for (const s of [1, -1]) E.quad(D(i, s * EL + LW, 0.003), D(j, s * EL + LW, 0.003), D(j, s * EL - LW, 0.003), D(i, s * EL - LW, 0.003), COL.edge);
       if (i % 2 === 0) {
         const t = 0.55;
+        const ca = dy(i, 0),
+          cb = dy(j, 0);
         const cx = ax + (bx - ax) * t,
           cz = az + (bz - az) * t,
-          cy = ya + (yb - ya) * t + 0.003;
+          cy = ca + (cb - ca) * t + 0.003;
         const qx = -(bz - az) / L,
           qz = (bx - ax) / L;
-        E.quad([ax + Nx[i] * LW, ya + 0.003, az + Nz[i] * LW], [cx + qx * LW, cy, cz + qz * LW], [cx - qx * LW, cy, cz - qz * LW], [ax - Nx[i] * LW, ya + 0.003, az - Nz[i] * LW], COL.mark);
+        E.quad([ax + Nx[i] * LW, ca + 0.003, az + Nz[i] * LW], [cx + qx * LW, cy, cz + qz * LW], [cx - qx * LW, cy, cz - qz * LW], [ax - Nx[i] * LW, ca + 0.003, az - Nz[i] * LW], COL.mark);
       }
       // piers under a bridge over water
       if (wet(i) && ya - G[i] > 0.3 && i - lastPier >= 5) {
@@ -987,6 +1135,7 @@ export class InfraRenderer {
   _segPart(seg) {
     const E = new Emit();
     const portals = (this._partPortals = []);
+    const hwEnds = (this._partHwEnds = []);
     const far = [],
       farC = [];
     const farCol = (from, hex) => {
@@ -1005,8 +1154,8 @@ export class InfraRenderer {
       this._highway(E, seg, far);
       farCol(n1, 0x34373c);
     }
-    this._partPortals = null;
-    return { ...E.pack(), far: Float32Array.from(far), farC: Float32Array.from(farC), wire: new Float32Array(0), portals };
+    this._partPortals = this._partHwEnds = null;
+    return { ...E.pack(), far: Float32Array.from(far), farC: Float32Array.from(farC), wire: new Float32Array(0), portals, hwEnds };
   }
 
   // Rebuild the drawn geometry. Round 37: each stretch's and power line's
@@ -1238,7 +1387,11 @@ export class InfraRenderer {
     for (const c of this._chunks.values()) for (const p of c.parts) parts.push(p);
     // (every tunnel mouth drawn: the inspector and the probes read these)
     this.portals = [];
-    for (const p of parts) if (p.portals) for (const q of p.portals) this.portals.push(q);
+    this.hwEnds = []; // (round 39: the highway runs' drawn ends)
+    for (const p of parts) {
+      if (p.portals) for (const q of p.portals) this.portals.push(q);
+      if (p.hwEnds) for (const q of p.hwEnds) this.hwEnds.push(q);
+    }
     const set = (key, geo, make) => {
       let o = this[key];
       if (!geo) {
