@@ -2,7 +2,7 @@ import { TILE, TILE_INFO, FLORA, FLORA_INFO, SEA_LEVEL } from '../../world/const
 import { BUILDING_TYPES } from './catalog.js';
 import { USE, YEAR, ADULT_AGE, SPIRAL, spiralCount, ROT_DIR } from './util.js';
 import { geoDist } from '../../world/geo.js';
-import { civPath } from './pathing.js';
+import { civPath, civPathCut } from './pathing.js';
 import { MOVE_OWN, MOVE_CROSS } from './realms.js';
 
 // The human brain: villagers pick up their job's work loop and visibly do it
@@ -17,6 +17,11 @@ const ARRIVED = 1,
 const CARRY_MAX = { wood: 32, stone: 18, food: 40, gold: 3 };
 const FAR_PATHS = 10; // of a tick's 16 searches, most a far walker takes at coarse steps on a big map
 const CHILD_AGE_RATE = 1.7; // extra years per year while a child (childhood ~6 game years)
+// (round 39) the tiles one long walk's search may spend (it was 32,000, up to
+// 190 ms in one tick); a walk cut short goes as far as the search got and asks
+// again from there, up to LONG_LEGS times for the same goal
+const LONG_NODES = 12000;
+const LONG_LEGS = 12;
 
 // trades that stop at bedtime (soldiers keep the watch, kings and messengers their own hours)
 const NIGHT_SHUT = new Set(['woodcutter', 'farmer', 'builder', 'miner', 'fisher']);
@@ -359,9 +364,17 @@ export const brain = {
       const sp = this._joinTrunk(w.clampTx(sx), w.clampTy(sy), gx, gy);
       if (sp) {
         this._pathBudget--;
-        PC.set(key, sp);
         u.path = sp;
         u.pathIdx = 0;
+        // (round 39) along a leg cut short for someone else: as far as it goes
+        if (sp.cut) {
+          const e = sp[sp.length - 1];
+          u.target = { x: (e % w.w) + 0.5, z: ((e / w.w) | 0) + 0.5 };
+          if (u.data.civ) u.data.civ.leg = (u.data.civ.leg || 0) + 1;
+          return true;
+        }
+        if (u.data.civ) u.data.civ.leg = 0;
+        PC.set(key, sp);
         u.target = { x, z };
         return true;
       }
@@ -396,13 +409,22 @@ export const brain = {
     }
     if (long) this._longBudget--;
     else this._pathBudget--;
-    const p = civPath(w, w.clampTx(sx), w.clampTy(sy), gx, gy, this._walkCost(), long ? 32000 : 3200, 0.5, ring || null, this._levelCrossing());
-    if (p) PC.set(key, p);
-    else {
+    const p = civPath(w, w.clampTx(sx), w.clampTy(sy), gx, gy, this._walkCost(), long ? LONG_NODES : 3200, 0.5, ring || null, this._levelCrossing(), null, long);
+    const cut = long && civPathCut;
+    if (long && u.data.civ) u.data.civ.leg = cut ? (u.data.civ.leg || 0) + 1 : 0;
+    if (p) {
+      if (!cut) PC.set(key, p);
+    } else {
       PN.set(key, 1);
       if (fkey) PN.set(fkey, 1);
     }
     if (long && p && p.length > 24 && p[p.length - 1] === gy * w.w + gx) this._addTrunk(w.clampTx(sx), w.clampTy(sy), gx, gy, p);
+    // (round 39) a leg cut short is shared too: the next walkers to that goal
+    // (an army's column) join it and go as far as it goes
+    else if (cut && p.length > 24) {
+      p.cut = 1;
+      this._addTrunk(w.clampTx(sx), w.clampTy(sy), gx, gy, p);
+    }
     if (p && p.length > 3 && p[p.length - 1] === gy * w.w + gx) {
       this._addRoute(gy * w.w + gx, p);
       if (!long) this._addCorr(p);
@@ -414,7 +436,10 @@ export const brain = {
     }
     u.path = p;
     u.pathIdx = 0;
-    u.target = { x, z };
+    // (a leg cut short ends where its search got: the walker stops there and
+    // asks again, rather than heading straight for the goal off the path)
+    const end = p[p.length - 1];
+    u.target = cut ? { x: (end % w.w) + 0.5, z: ((end / w.w) | 0) + 0.5 } : { x, z };
     return true;
   },
 
@@ -752,9 +777,12 @@ export const brain = {
         if (!a) continue;
         for (const p of a) {
           const G = p[p.length - 1];
-          if (Math.max(Math.abs((G % W) - gx), Math.abs(((G / W) | 0) - gy)) > 6) continue;
+          // (a leg cut short ends wherever its search got: round 39)
+          if (!p.cut && Math.max(Math.abs((G % W) - gx), Math.abs(((G / W) | 0) - gy)) > 6) continue;
           // (the later tile on a tie: never back along the route)
-          for (let i = 0; i < p.length; i++) {
+          // (a leg cut short is no help to one already at its end)
+          const n = p.cut ? p.length - 4 : p.length;
+          for (let i = 0; i < n; i++) {
             const d = Math.max(Math.abs((p[i] % W) - sx), Math.abs(((p[i] / W) | 0) - sy));
             if (d < bd || (d === bd && p === best)) {
               bd = d;
@@ -776,6 +804,11 @@ export const brain = {
     for (let i = bk + 1; i < best.length; i++) out.push(best[i]);
     const G = best[best.length - 1],
       goal = gy * W + gx;
+    if (best.cut && G !== goal) {
+      if (!out.length) return null;
+      out.cut = 1;
+      return out;
+    }
     if (G !== goal) {
       const t = civPath(w, G % W, (G / W) | 0, gx, gy, cost, 400, 0.5);
       if (!t || t[t.length - 1] !== goal) return null;
@@ -806,12 +839,15 @@ export const brain = {
       return WALKING;
     }
     if (d.gx === x && d.gz === z) {
-      if (++d.repath > 5) {
+      // (round 39) the end of a leg of a long walk whose search was cut
+      // short: on to the next leg (a few of them make one long walk)
+      if (!(long && d.leg > 0 && d.leg <= LONG_LEGS) && ++d.repath > 5) {
         d.gx = null;
         return FAIL;
       }
     } else {
       d.repath = 0;
+      d.leg = 0;
       d.gt = this.game.time.total;
     }
     const r = this._pathTo(u, x, z, long);

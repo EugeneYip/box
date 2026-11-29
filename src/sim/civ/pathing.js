@@ -81,7 +81,14 @@ const SQ2 = Math.SQRT2;
 // excess grade, so rail and highway surveys keep to gentle ground and go
 // round a hill instead of over it (a per-tile slope cost cannot tell a run
 // along a contour from one straight up the face)
-export function civPath(world, sx, sy, gx, gy, rawCost, maxNodes = 4000, minCost = 0.5, goalTest = null, cross = null, climb = null) {
+// (round 39) partialOnCap: a search stopped by maxNodes (not one that ran out
+// of ground to search) returns the way to the tile it came closest to the
+// goal from, however far that is, and civPathCut is set; the caller walks
+// that far and asks again from there (a long walk across the country used to
+// spend up to 32,000 tiles in one search, 190 ms in one tick).
+export let civPathCut = false;
+export function civPath(world, sx, sy, gx, gy, rawCost, maxNodes = 4000, minCost = 0.5, goalTest = null, cross = null, climb = null, partialOnCap = false) {
+  civPathCut = false;
   const W = world.w;
   ensure(world.size);
   stampId++;
@@ -112,8 +119,10 @@ export function civPath(world, sx, sy, gx, gy, rawCost, maxNodes = 4000, minCost
   hpush(start, h(start));
   let expanded = 0;
   let found = -1;
+  let capped = false;
   let best = start,
     bestH = h(start);
+  const h0 = bestH;
   while (heapN) {
     const cur = hpop();
     if (done[cur] === stamp) continue;
@@ -122,7 +131,10 @@ export function civPath(world, sx, sy, gx, gy, rawCost, maxNodes = 4000, minCost
       found = cur;
       break;
     }
-    if (++expanded > maxNodes) break;
+    if (++expanded > maxNodes) {
+      capped = true;
+      break;
+    }
     const cx = cur % W,
       cy = (cur / W) | 0;
     const gc = g[cur];
@@ -172,8 +184,13 @@ export function civPath(world, sx, sy, gx, gy, rawCost, maxNodes = 4000, minCost
   }
   let end = found;
   if (end < 0) {
-    // partial path only if we got reasonably close
-    if (bestH > 6 * hk) return null;
+    // partial path only if we got reasonably close (or, cut short by the
+    // cap and asked for, as far as the search got, if that is a few tiles
+    // nearer)
+    if (bestH > 6 * hk) {
+      if (!(partialOnCap && capped && h0 - bestH > 4 * hk)) return null;
+      civPathCut = true;
+    }
     end = best;
   }
   if (end === start) return null;

@@ -760,7 +760,8 @@ export class Civilization {
         v._jobAcc -= 2.5 * jobRate;
         this._assignJobs(v);
       }
-      if ((v._planAcc += step) >= planEvery) planDue.push(v);
+      // (a plan cut short after a stage goes on at its next stage)
+      if ((v._planAcc += step) >= planEvery || v._planStage) planDue.push(v);
       if ((v._loyAcc += step) >= 5) {
         v._loyAcc -= 5;
         this._loyalty(v);
@@ -775,19 +776,22 @@ export class Civilization {
     let planMs = 0;
     if (planDue.length) {
       const budget = globalThis.__planCapOff ? Infinity : Math.max(PLAN_MS, (this._planAvg || 0) * 1.5);
-      // (those held back on an earlier tick first)
-      if (planDue.length > 1) planDue.sort((a, b) => (b._planHeld ? 1 : 0) - (a._planHeld ? 1 : 0));
+      // (those held back or cut short on an earlier tick first)
+      if (planDue.length > 1) planDue.sort((a, b) => (b._planHeld || b._planStage ? 1 : 0) - (a._planHeld || a._planStage ? 1 : 0));
       const t0 = performance.now();
       let planned = 0;
       for (const v of planDue) {
         if (!v.alive) continue;
         if (planned && performance.now() - t0 >= budget) {
-          v._planHeld = true;
+          if (!v._planStage) v._planHeld = true;
           continue;
         }
-        v._planAcc = v._planHeld ? 0 : v._planAcc - planEvery;
-        v._planHeld = false;
-        this._plan(v);
+        if (!v._planStage) {
+          v._planAcc = v._planHeld ? 0 : v._planAcc - planEvery;
+          v._planHeld = false;
+        }
+        // (round 39) and the budget can stop a plan after one of its stages
+        this._plan(v, t0 + budget);
         planned++;
       }
       planMs = performance.now() - t0;
@@ -1891,7 +1895,15 @@ export class Civilization {
   }
 
   // ------------------------------------------------------------------ planning
-  _plan(v) {
+  // (round 39) A plan runs in three stages: the town's own needs (homes,
+  // fields, civic works), the works its techs unlock (unlocks.js, modern.js),
+  // and the great works, walls and growth. Past `until` (performance.now())
+  // after a stage, the plan stops there and the town takes up the next stage
+  // on a following tick (v._planStage): a big town's plan could take 300 ms in
+  // one tick, as the planning budget could not cut a single town short.
+  _plan(v, until = Infinity) {
+    const stage = v._planStage || 0;
+    v._planStage = 0;
     if (!v.alive || v.razed) return;
     const g = this.game;
     const now = g.time.total;
@@ -1938,8 +1950,15 @@ export class Civilization {
       }
       return cnt.get(type) || 0;
     };
-    let actions = 0;
+    let actions = stage ? v._planActs || 0 : 0;
     const room = () => sites < maxSites && actions < 2 * (this._planMul || 1);
+    // past the time after a stage: the rest waits for a following tick
+    const pause = (next) => {
+      if (performance.now() < until) return false;
+      v._planStage = next;
+      v._planActs = actions;
+      return true;
+    };
     const build = (type, placer) => {
       if (frozen && !(type === 'house' && v.housing < (v.frozenHousing ?? 0)) && !(type === 'granary' && count('granary') === 0) && !(count(type) < (v.frozenCounts?.[type] || 0))) return false;
       const cost = costOf(type, 1, v.culture);
@@ -1974,43 +1993,49 @@ export class Civilization {
       this.version++;
       return true;
     };
-    v.need = null;
     const pop = v.pop;
-    if (room() && pop >= 8 && count('granary') === 0 && v.food > v.foodCap * 0.7) build('granary');
     const crowded = this._crowd();
-    // a village packed beyond its homes always gets a new house first, even
-    // while other works are under way (small towns were stuck at their housing)
-    if (!frozen && pop >= v.housing - 1 && v.housing < this._popCap(v) + 6 && sites >= maxSites) sites = maxSites - 1;
-    // 1 housing (bounded: big towns upgrade instead of sprawling)
-    if (room() && v.housing - pop < 2 + v.tier && v.housing < this._popCap(v) + 6) {
-      // a crowded world builds up, not out: cottages become timber houses
-      const full = crowded >= 0.6;
-      const cand = v.tier >= 1 || full ? v.buildings.find((b) => b.alive && b.type === 'house' && !b.constructing && !b.upgrading && b.level < Math.min(3, v.tier + 2)) : null;
-      if (!(cand && (full || this.rng.chance(0.5)) && upgrade(cand)) && this._maySprawl(v, crowded)) build('house');
-    }
-    // 2 fields (no cost); an Industrial town sows outer plots for the inner
-    // ones it will give up (modern.js) before it gives them up
-    const targetFields = 8 + pop * 1.1 + ((this.kingdoms[v.kingdom]?.era || 0) >= 4 ? v.innerFields || 0 : 0);
-    for (let r = Math.round(this._planMul || 1); r > 0; r--) if (v.fieldCount < targetFields && v.plots.filter((p) => p.tiles.some((i) => this.world.type[i] !== TILE.FARMLAND)).length < 2) this._planPlot(v);
-    // 3 civic buildings by size
-    if (room() && pop >= 10 && count('granary') === 0) build('granary');
-    if (room() && pop >= 12 && count('well') < 1 + Math.floor(pop / 35)) build('well', () => this.placeAlongRoad(v, 'well', this._bias(v, 'well')));
-    if (room() && pop >= (this.hasCultureTrait(v.culture, 'Seafaring') ? 6 : 8) && v.coastal && count('docks') < (pop >= 30 ? 2 : 1)) build('docks', () => this._placeDocks(v));
-    if (room() && pop >= 14 && count('workshop') === 0) build('workshop');
-    if (room() && pop >= 14 && v.fieldCount >= 20 && count('windmill') === 0) build('windmill');
-    if (room() && v.hall.level < v.tier + 1) upgrade(v.hall);
-    if (room() && v.tier >= 1 && count('market') === 0) build('market');
     const kid = v.kingdom;
-    const ct = (t) => this.hasCultureTrait(v.culture, t);
-    if (room() && pop >= (ct('Mystic') ? 14 : 26) && count('temple') === 0) build('temple');
-    if (room() && pop >= (ct('Scholarly') ? 12 : 20) && this.hasTech(kid, 'writing') && count('library') === 0) build('library');
-    // a realm's first observatory and aqueduct rise in its capital as soon as it
-    // is a town (World Map capitals of 20-30 waited decades for 30 and 34 people)
-    const firstWork = (type) => this.kingdoms[kid]?.capital === v.id && v.tier >= 1 && !this.buildings.some((b) => b.alive && b.kingdom === kid && b.type === type);
-    if (room() && (pop >= 30 || firstWork('observatory')) && this.hasTech(kid, 'astronomy') && count('observatory') === 0) build('observatory', () => this._placeOutskirts(v, 'observatory', 4, v.buildRadius, null, null));
-    if (room() && (pop >= 34 || firstWork('aqueduct')) && this.hasTech(kid, 'architecture') && count('aqueduct') === 0) build('aqueduct', () => this._placeOutskirts(v, 'aqueduct', 5, v.buildRadius + 3, null, null));
     const K = this.kingdoms[kid];
-    this._planUnlocks(v, K, room, build, upgrade, count, crowded);
+    if (stage === 0) {
+      v.need = null;
+      if (room() && pop >= 8 && count('granary') === 0 && v.food > v.foodCap * 0.7) build('granary');
+      // a village packed beyond its homes always gets a new house first, even
+      // while other works are under way (small towns were stuck at their housing)
+      if (!frozen && pop >= v.housing - 1 && v.housing < this._popCap(v) + 6 && sites >= maxSites) sites = maxSites - 1;
+      // 1 housing (bounded: big towns upgrade instead of sprawling)
+      if (room() && v.housing - pop < 2 + v.tier && v.housing < this._popCap(v) + 6) {
+        // a crowded world builds up, not out: cottages become timber houses
+        const full = crowded >= 0.6;
+        const cand = v.tier >= 1 || full ? v.buildings.find((b) => b.alive && b.type === 'house' && !b.constructing && !b.upgrading && b.level < Math.min(3, v.tier + 2)) : null;
+        if (!(cand && (full || this.rng.chance(0.5)) && upgrade(cand)) && this._maySprawl(v, crowded)) build('house');
+      }
+      // 2 fields (no cost); an Industrial town sows outer plots for the inner
+      // ones it will give up (modern.js) before it gives them up
+      const targetFields = 8 + pop * 1.1 + ((this.kingdoms[v.kingdom]?.era || 0) >= 4 ? v.innerFields || 0 : 0);
+      for (let r = Math.round(this._planMul || 1); r > 0; r--) if (v.fieldCount < targetFields && v.plots.filter((p) => p.tiles.some((i) => this.world.type[i] !== TILE.FARMLAND)).length < 2) this._planPlot(v);
+      // 3 civic buildings by size
+      if (room() && pop >= 10 && count('granary') === 0) build('granary');
+      if (room() && pop >= 12 && count('well') < 1 + Math.floor(pop / 35)) build('well', () => this.placeAlongRoad(v, 'well', this._bias(v, 'well')));
+      if (room() && pop >= (this.hasCultureTrait(v.culture, 'Seafaring') ? 6 : 8) && v.coastal && count('docks') < (pop >= 30 ? 2 : 1)) build('docks', () => this._placeDocks(v));
+      if (room() && pop >= 14 && count('workshop') === 0) build('workshop');
+      if (room() && pop >= 14 && v.fieldCount >= 20 && count('windmill') === 0) build('windmill');
+      if (room() && v.hall.level < v.tier + 1) upgrade(v.hall);
+      if (room() && v.tier >= 1 && count('market') === 0) build('market');
+      const ct = (t) => this.hasCultureTrait(v.culture, t);
+      if (room() && pop >= (ct('Mystic') ? 14 : 26) && count('temple') === 0) build('temple');
+      if (room() && pop >= (ct('Scholarly') ? 12 : 20) && this.hasTech(kid, 'writing') && count('library') === 0) build('library');
+      // a realm's first observatory and aqueduct rise in its capital as soon as it
+      // is a town (World Map capitals of 20-30 waited decades for 30 and 34 people)
+      const firstWork = (type) => this.kingdoms[kid]?.capital === v.id && v.tier >= 1 && !this.buildings.some((b) => b.alive && b.kingdom === kid && b.type === type);
+      if (room() && (pop >= 30 || firstWork('observatory')) && this.hasTech(kid, 'astronomy') && count('observatory') === 0) build('observatory', () => this._placeOutskirts(v, 'observatory', 4, v.buildRadius, null, null));
+      if (room() && (pop >= 34 || firstWork('aqueduct')) && this.hasTech(kid, 'architecture') && count('aqueduct') === 0) build('aqueduct', () => this._placeOutskirts(v, 'aqueduct', 5, v.buildRadius + 3, null, null));
+      if (pause(1)) return;
+    }
+    if (stage <= 1) {
+      this._planUnlocks(v, K, room, build, upgrade, count, crowded);
+      if (pause(2)) return;
+    }
     // monuments: the realm's great works rise stage by stage; masters raise more
     if (K && sites <= maxSites) {
       const mine = v.buildings.find((b) => b.alive && BUILDING_TYPES[b.type].monument);
