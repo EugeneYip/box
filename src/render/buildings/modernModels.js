@@ -390,6 +390,60 @@ const BUILD = {
     g.beam(0.5, 0.1, -0.2, px, 0.1, pz - 0.2, 0.06, P.steel);
   },
 
+  // (round 39) a levee and its pumping mill (3 x 1): a long grassed
+  // embankment with a stone-faced foot running down into the water, a paved
+  // crest with a low flood wall, and at one end a brick pump house with its
+  // sluice and outfall (round 38 drew the neutral fallback block, a long
+  // flat grey roof with thin window bands standing in the shallows)
+  levee(g, P) {
+    const x0 = -1.46,
+      x1 = 0.52;
+    // (its crest well over the plot, which straddles the shore at about the
+    // water's level, so the bank stands out of the water)
+    const yT = 0.5,
+      yS = 0.14,
+      yB = -0.5;
+    const hc = 0.14,
+      hb = 0.6;
+    const zAt = (y) => hc + ((hb - hc) * (yT - y)) / (yT - yB);
+    const C = [(x0 + x1) / 2, 0, 0];
+    const stone = P.concrete2 ?? P.concrete;
+    for (const s of [1, -1]) {
+      const zc = s * hc,
+        zm = s * zAt(yS),
+        zb = s * hb;
+      g.quad([x0, yS, zm], [x1, yS, zm], [x1, yT, zc], [x0, yT, zc], P.grass, 0, 0, C, 0.08);
+      g.quad([x0, yB, zb], [x1, yB, zb], [x1, yS, zm], [x0, yS, zm], stone, 0, 0, C);
+    }
+    // the ends of the bank
+    for (const x of [x0, x1]) {
+      const c = [x - Math.sign(x - C[0]) * 0.5, 0, 0];
+      g.quad([x, yS, -zAt(yS)], [x, yS, zAt(yS)], [x, yT, hc], [x, yT, -hc], P.grass, 0, 0, c);
+      g.quad([x, yB, -hb], [x, yB, hb], [x, yS, zAt(yS)], [x, yS, -zAt(yS)], stone, 0, 0, c);
+    }
+    // the crest: a paved track and a low flood wall along it, with posts
+    g.quad([x0, yT + 0.004, -hc], [x1, yT + 0.004, -hc], [x1, yT + 0.004, hc], [x0, yT + 0.004, hc], P.concrete, 0, 0, [C[0], yT - 1, 0]);
+    g.box((x0 + x1) / 2, yT, -hc + 0.03, x1 - x0, 0.09, 0.05, stone);
+    for (let x = x0 + 0.25; x < x1 - 0.1; x += 0.45) g.box(x, yT, hc - 0.03, 0.03, 0.08, 0.03, P.steel);
+    // the pump house, from the water up, and its sluice
+    const px = 1.0,
+      pw = 0.82,
+      pd = 0.72,
+      ph = 0.6;
+    // (on a stone plinth as high as the bank's stone foot)
+    const pf = yS;
+    g.box(px, yB, 0, pw + 0.08, pf - yB, pd + 0.08, stone);
+    g.box(px, pf, 0, pw, ph, pd, P.era >= 6 ? P.wall : P.brick);
+    for (const u of [-0.22, 0.22]) g.box(px + u, pf + 0.2, pd / 2 + 0.01, 0.16, 0.24, 0.02, P.glass, { glow: 1 });
+    g.hip(px, pf + ph, 0, pw, pd, 0.26, P.slate, { over: 0.06, rows: 3 });
+    g.box(px + 0.24, pf + ph + 0.06, -0.14, 0.09, 0.3, 0.09, P.brick2 ?? P.brick);
+    door(g, P, px - 0.24, pd / 2, 0.16, 0.28, P.accent, {});
+    g.box(px - 0.24, pf - 0.14, pd / 2 + 0.12, 0.2, 0.14, 0.2, stone);
+    // the outfall: a dark sluice in the stone plinth on the far side
+    g.box(px, pf - 0.3, -pd / 2 - 0.05, 0.3, 0.2, 0.06, P.dark ?? 0x34373c);
+    g.box(px, pf - 0.1, -pd / 2 - 0.06, 0.4, 0.05, 0.1, stone);
+  },
+
   powerstation(g, P) {
     const e = P.era;
     const wallC = e >= 6 ? P.wall2 : P.brick;

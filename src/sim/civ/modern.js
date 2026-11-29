@@ -110,11 +110,20 @@ export const EMB_MAX = 1.5 * STOREY;
 // a highway's deck needs a little more cover for its trucks
 export const TUN_COVER = 0.26;
 export const HW_COVER = 0.32;
-// a highway's run ends where its deck stands at most this over the lowest
-// ground under it, and its last stretch dips this far into the ground at a
-// ramp (round 35)
-const HW_END_RISE = 0.6 * EMB_MAX;
+// a highway's run's last stretch dips this far into the ground at a ramp
+// (round 35; round 39: a raised end comes down to its street on the ramp
+// rather than being cut back until the deck stood low over the ground)
 const HW_RAMP_DIP = 0.06;
+// (round 39) a run's end is cut back where the ground falls more than this
+// across its deck; a run whose end would be cut back more than HW_TRIM
+// tiles, or lies within HW_OPEN tiles of a bore, or that is shorter than
+// HW_RUN_MIN tiles, is not built
+const HW_END_CROSS = 0.4;
+const HW_TRIM = 1.5;
+const HW_OPEN = 2;
+const HW_RUN_MIN = 4;
+// (round 39) a highway never runs within this of another's centre line
+const HW_TWIN = 0.7;
 // (round 37) a line's end stands at most this far off its level over the
 // ground (the bed on the ground, a guideway at its usual height): a line
 // end with no station is pulled back along the line to dry land at grade,
@@ -124,6 +133,12 @@ const HW_RAMP_DIP = 0.06;
 const END_RISE = 0.5 * STOREY;
 // the stretch behind a line end without a station that holds its platform
 const END_PLAT = 1.2;
+// (round 39) a clean line end stands no deeper than END_CUT in a cut, with
+// no water within END_SEA tiles; its platform's centre line stands
+// PLAT_OFF off the track's (InfraRenderer: beside the ballast)
+const END_CUT = 0.05;
+const END_SEA = 1.3;
+const PLAT_OFF = 0.18;
 // a cut becomes a tunnel where it reaches this deep (a shallower one is filled)
 const TUN_DEEP = 0.45;
 // the approach to a station's platform or a switch may be this much steeper
@@ -142,6 +157,8 @@ const BORE = 5;
 const PORTAL_LEN = 0.6;
 // (round 37) the shortest bore (tiles under cover); a shorter one is filled
 const BORE_MIN = 2;
+// (round 39) no bore's mouth opens within this far of the water (tiles)
+const MOUTH_WET = 1.3;
 // where a level sits between the all-cut (0) and the all-fill (1) profile:
 // nearer the cut, since a tunnel is out of sight and a tall viaduct is not
 const CUT_BIAS = 0.3;
@@ -216,8 +233,8 @@ function gradePin(y, rp, k, v) {
 // steeper (BORE times the grade) inside its tunnels, out of sight, the way
 // a mountain railway climbs in a bore (round 33: refusing those routes
 // left 8 lines at Year 400).
-function gradeLevels(g, gc, f, lo, land, ds, G, clr, cover, y0, y1) {
-  let r = gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, null);
+function gradeLevels(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, wetGap = true) {
+  let r = gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, null, wetGap);
   const n = f.length;
   // (where a bore may climb: under its tunnels so far, and wherever the
   // ground stands over a straight climb from one end to the other)
@@ -234,13 +251,13 @@ function gradeLevels(g, gc, f, lo, land, ds, G, clr, cover, y0, y1) {
       any = any || !!steep[i];
     }
     if (!any) break;
-    const r2 = gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep);
+    const r2 = gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep, wetGap);
     if (r2.ex >= r.ex) break;
     r = r2;
   }
   return r;
 }
-function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep) {
+function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep, wetGap = true) {
   const n = f.length;
   // (the ends: a station's platform or the trunk's switch, met by an
   // approach ramp of up to APPROACH times the grade)
@@ -262,7 +279,8 @@ function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep) {
   // a cut run deep enough is a tunnel; a shallow one is filled to the ground
   const lo2 = Float32Array.from(lo);
   const tun = new Uint8Array(n);
-  let anyTun = false;
+  let anyTun = false,
+    wetRaised = false;
   // (the last pass only marks the bores of the level it settled on)
   for (let it = 0; it < 8; it++) {
     const last = it === 7;
@@ -319,6 +337,34 @@ function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep) {
             }
           }
         }
+        // (round 39) a mouth never opens within MOUTH_WET of the water: the
+        // line is raised out of the ground for that far in from the shore,
+        // so it rides up the bank on its bridge and goes under further in
+        // (round 38: a viaduct ran across a river into the foot of a bluff,
+        // or over the surf into a sea cliff, where no headwall may stand,
+        // and the deck stopped at the rock)
+        if (!last && wetGap)
+          for (const [from, st] of [
+            [i, 1],
+            [j - 1, -1],
+          ]) {
+            let wetNear = false;
+            for (let k = from - st, d = 0; k >= 0 && k < n; k -= st) {
+              d += Math.min(ds[st > 0 ? k + 1 : k], 3);
+              if (d > MOUTH_WET) break;
+              if (!land[k]) {
+                wetNear = true;
+                break;
+              }
+            }
+            if (!wetNear) continue;
+            for (let m = from, d = 0; m >= i && m < j; m += st) {
+              if (m !== from) d += Math.min(ds[st > 0 ? m : m + 1], 3);
+              if (d > MOUTH_WET) break;
+              lo2[m] = Math.max(lo2[m], g[m] + clr);
+              raised = wetRaised = true;
+            }
+          }
       } else if (!last) {
         for (let m = i; m < j; m++) lo2[m] = Math.max(lo2[m], g[m] + clr);
         raised = true;
@@ -336,7 +382,17 @@ function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep) {
   // and that counts as breaking it)
   ex += Math.max(0, Math.abs(y[0] - y0) - 0.08) + Math.max(0, Math.abs(y[n - 1] - y1) - 0.08);
   for (let i = 0; i < n; i++) if (land[i] && !tun[i]) fill = Math.max(fill, y[i] - f[i]);
-  return { y, tun: anyTun ? tun : null, ex, fill };
+  return { y, tun: anyTun ? tun : null, ex, fill, wet: wetRaised };
+}
+// (round 39) gradeLevels with mouths kept back from the water (MOUTH_WET),
+// unless that breaks the grade or the pier cap a route is held to (ex, fill
+// over these) where the level without it does not: then the old level (a
+// line is never refused for it)
+function gradeLevelsW(ex, fill, ...a) {
+  const r = gradeLevels(...a, true);
+  if (!r.wet || (r.ex <= ex && r.fill <= fill)) return r;
+  const r2 = gradeLevels(...a, false);
+  return r2.ex <= ex && r2.fill <= fill ? r2 : r.ex + r.fill <= r2.ex + r2.fill ? r : r2;
 }
 // seg.ys: the level of each point (rail: the top of the bed; maglev: the
 // deck) under the grade cap (gradeLevels); a branch leaves its trunk at the
@@ -385,7 +441,7 @@ function trackLevels(w, seg, up) {
     const sub = (a) => a.subarray(k);
     const ds2 = Float32Array.from(sub(ds));
     ds2[0] = 0;
-    r = gradeLevels(sub(g), sub(g), sub(f), sub(lo), sub(land), ds2, G, mag ? MAG_MIN : 0.02, TUN_COVER, sh.y[k], f[n - 1]);
+    r = gradeLevelsW(GRADE_SLACK[seg.kind], FILL_MAX[seg.kind], sub(g), sub(g), sub(f), sub(lo), sub(land), ds2, G, mag ? MAG_MIN : 0.02, TUN_COVER, sh.y[k], f[n - 1]);
     // (where its own level cannot start from the other's, a bridge's deck
     // or a bank lifting it there, it keeps its own level all along: it
     // stepped up from one to the other between two points)
@@ -408,7 +464,7 @@ function trackLevels(w, seg, up) {
     seg.fillMax = r.fill;
     return;
   }
-  r = gradeLevels(g, g, f, lo, land, ds, G, mag ? MAG_MIN : 0.02, TUN_COVER, y0, f[n - 1]);
+  r = gradeLevelsW(GRADE_SLACK[seg.kind], FILL_MAX[seg.kind], g, g, f, lo, land, ds, G, mag ? MAG_MIN : 0.02, TUN_COVER, y0, f[n - 1]);
   seg.ys = r.y;
   seg.tun = r.tun;
   seg.gradeX = r.ex;
@@ -481,9 +537,13 @@ function hwLevels(w, seg) {
   const hy = new Float32Array(n).fill(NaN);
   let htun = null;
   const SO = 0.45; // the deck's half width, shoulders and all (InfraRenderer)
-  // (a branch whose road joins its trunk's at the switch)
-  let joins = false;
-  if (seg.junction && seg.up?.hw) for (let d = -6; d <= 6; d++) if (seg.up.hw[seg.at + d]) joins = true;
+  // (a branch whose road joins its trunk's at the switch: round 39, only
+  // where the trunk's deck runs on past the switch either way, out in the
+  // open, and the branch's deck starts at its level; round 38's ran on to
+  // a trunk's road that ended a few tiles short of the switch, or met it a
+  // step up or down, a deck ending in mid-air)
+  const joinY = hwJoin(seg);
+  const joins = joinY != null;
   const C = [],
     N = [];
   for (let i = 0; i < n; i++) {
@@ -533,7 +593,8 @@ function hwLevels(w, seg) {
           ds[k] = d > 40 ? 1e3 : d;
         }
       }
-      const r = gradeLevels(g, gc, f, lo, land, ds, GRADE.road, 0.035, HW_COVER, f[0], f[m - 1]);
+      const joinA = a === 0 && joins;
+      const r = gradeLevelsW(GRADE_SLACK.rail, FILL_MAX.rail, g, gc, f, lo, land, ds, GRADE.road, 0.035, HW_COVER, joinA ? joinY : f[0], f[m - 1]);
       // (a run that would break the road's grade, or stand on piers taller
       // than a line may, is not built: the track runs on without it)
       if (r.ex > GRADE_SLACK.rail || r.fill > FILL_MAX.rail) {
@@ -548,12 +609,38 @@ function hwLevels(w, seg) {
       // slab lying in a field). A branch's road that joins its trunk's at
       // the switch runs on into it.
       const y = Float32Array.from(r.y);
-      const joinA = a === 0 && joins;
+      // (round 39) an end stands at its street: it is cut back only off
+      // the water or where the ground falls steeply across the deck (the
+      // renderer lays the deck's last stretch on the ground across its
+      // width, so a gentle side slope is met where it is), and a run whose
+      // end would be cut back more than HW_TRIM off its street is not built
+      // (round 38: ends cut back off a raised deck were left in fields or
+      // in mid-air); nor one whose end lies within HW_OPEN of a bore (a
+      // road ran out of a portal and stopped at once, or a portal stood in
+      // a field with no road to it), nor a stub shorter than HW_RUN_MIN.
+      // A raised end comes down to its street on the ramp below.
+      const off = (k) => !land[k] || g[k] - glo[k] > HW_END_CROSS;
       let k0 = 0,
         k1 = m - 1;
-      if (!joinA) while (k0 < k1 && y[k0] - glo[k0] > HW_END_RISE) k0++;
-      while (k1 > k0 && y[k1] - glo[k1] > HW_END_RISE) k1--;
-      if (k1 - k0 < 6 || (r.tun && (r.tun[k0] || r.tun[k1]))) {
+      let cut0 = 0,
+        cut1 = 0;
+      if (!joinA) while (k0 < k1 && off(k0)) cut0 += Math.min(ds[++k0], 3);
+      while (k1 > k0 && off(k1)) cut1 += Math.min(ds[k1--], 3);
+      let nearBore = false;
+      if (r.tun)
+        for (const [e, st] of [
+          [k0, 1],
+          [k1, -1],
+        ]) {
+          if (st > 0 && joinA) continue;
+          for (let k = e, d = 0; k >= k0 && k <= k1 && d <= HW_OPEN; k += st) {
+            if (k !== e) d += Math.min(ds[st > 0 ? k : k + 1], 3);
+            if (r.tun[k]) nearBore = true;
+          }
+        }
+      let runLen = 0;
+      for (let k = k0 + 1; k <= k1; k++) runLen += Math.min(ds[k], 3);
+      if (k1 - k0 < 6 || runLen < HW_RUN_MIN || nearBore || cut0 > HW_TRIM || cut1 > HW_TRIM || (r.tun && (r.tun[k0] || r.tun[k1]))) {
         for (let k = 0; k < m; k++) hw[a + k] = 0;
         a = b;
         continue;
@@ -565,7 +652,9 @@ function hwLevels(w, seg) {
           if (k !== e) d += Math.min(ds[dir > 0 ? k : k + 1], 3);
           const v = t + d * GRADE.road * 1.5;
           if (v >= y[k]) break;
-          y[k] = v;
+          // (round 39: never down into the ground on the way: where the
+          // ground climbs faster than the ramp, the deck keeps just over it)
+          y[k] = k === e ? v : Math.max(v, Math.min(y[k], gc[k] + 0.015));
         }
       };
       if (!joinA) ramp(k0, 1);
@@ -586,6 +675,17 @@ function hwLevels(w, seg) {
   }
   seg.hy = hy;
   seg.htun = htun;
+}
+
+// (round 39) the level of the trunk's highway deck at a branch's switch
+// when the branch's road may join it there: the trunk's deck runs on a
+// point either side of the switch, out of any bore; else null
+export function hwJoin(seg) {
+  const up = seg.up;
+  if (!seg.junction || !up?.hw || !up.hy) return null;
+  const k = seg.at;
+  for (const j of [k - 1, k, k + 1]) if (!up.hw[j] || !Number.isFinite(up.hy[j]) || up.htun?.[j]) return null;
+  return up.hy[k];
 }
 
 function revPts(p) {
@@ -2537,21 +2637,41 @@ export const modern = {
       const fitPlat = (m, up) => off(m) <= up || off(m) === Infinity;
       const st = atStart ? 1 : -1,
         e = atStart ? 0 : n - 1;
+      // (round 39) a clean end: on the ground, not down in a cut (the
+      // ground is not dug out for it: a buffer stop in a cut was out of
+      // sight and its platform stood out of the slope as a pale slab), no
+      // water within END_SEA (on a sea cliff the platform hung over the
+      // surf), off the streets and plots, with room for its platform on
+      // the ground beside the line one side or the other (round 38: a
+      // platform and buffer stop jutted over the curb into a street, across
+      // a plot)
+      const strictOk = (m) => {
+        if (off(m) < -END_CUT || off(m) > END_RISE) return false;
+        const x = P[m * 2],
+          z = P[m * 2 + 1];
+        if (this._railEndBlocked(x, z)) return false;
+        for (let r = 0.4; r <= END_SEA + 1e-6; r += 0.45)
+          for (let k = 0; k < 8; k++) if (w.heightAt(x + Math.cos((k * Math.PI) / 4) * r, z + Math.sin((k * Math.PI) / 4) * r) < SEA_LEVEL + 0.02) return false;
+        return this._railPlatSide(P, m, st, seg.ys[m]) !== 0;
+      };
       // (never past the switch, nor into the last 2 tiles of the stretch)
       const ok = (m) => (atStart ? m <= seg.lock1 && arc[n - 1] - arc[m] >= 2 : m >= seg.lock0 && arc[m] >= 2);
-      const find = (up, reach) => {
+      const find = (up, reach, strict = false) => {
         for (let m = e; m >= 0 && m < n && ok(m) && Math.abs(arc[m] - arc[e]) <= reach; m += st) {
-          if (!fitEnd(m, up)) continue;
+          if (!fitEnd(m, up) || (strict && !strictOk(m))) continue;
           let good = true;
           for (let q = m + st; good && q >= 0 && q < n && Math.abs(arc[q] - arc[m]) <= END_PLAT; q += st) good = fitPlat(q, up);
           if (good) return m;
         }
         return -1;
       };
-      // at grade within a few tiles back; else the nearest end on no more
-      // than a low bank (EMB_MAX: never a viaduct's end in mid-air nor over
-      // the water); else at grade however far back
-      let found = find(END_RISE, 4);
+      // a clean end within a few tiles back (round 39), a little further;
+      // else at grade within a few tiles back; else the nearest end on no
+      // more than a low bank (EMB_MAX: never a viaduct's end in mid-air nor
+      // over the water); else at grade however far back
+      let found = find(END_RISE, 4, true);
+      if (found < 0) found = find(END_RISE, 7, true);
+      if (found < 0) found = find(END_RISE, 4);
       if (found < 0) found = find(EMB_MAX, Infinity);
       if (found < 0) found = find(END_RISE, Infinity);
       if (found < 0) return false;
@@ -2580,6 +2700,40 @@ export const modern = {
     const n = seg.pts.length / 2,
       e = atStart ? 0 : n - 1;
     return !seg.tun?.[e] && this._railEndOff(seg, e) <= EMB_MAX;
+  },
+  // (round 39) a street, a building or a plot under a point (or off the map)
+  _railEndBlocked(x, z) {
+    const w = this.world;
+    const tx = Math.floor(x),
+      tz = Math.floor(z);
+    if (!w.inBounds(tx, tz)) return true;
+    const u = this.use[tz * w.w + tx];
+    return u === USE.ROAD || u === USE.BUILDING || u === USE.PLOT;
+  },
+  // (round 39) the side of a line end (point m of P, st: +1 when the line
+  // runs on toward higher points) where a buffer stop's short platform
+  // fits on the ground beside the track at the bed's level y, off the
+  // streets and plots: +1 left, -1 right (of the line's heading at m), 0
+  // neither. The renderer draws it there (InfraRenderer._terminus).
+  _railPlatSide(P, m, st, y) {
+    const w = this.world;
+    const [tx, tz] = tanAt(P, m);
+    const bx = tx * st,
+      bz = tz * st; // back along the line from its end
+    for (const s of [1, -1]) {
+      let good = true;
+      for (const d of [0.1, 0.6, 1.1]) {
+        const x = P[m * 2] + bx * d - tz * s * PLAT_OFF,
+          z = P[m * 2 + 1] + bz * d + tx * s * PLAT_OFF;
+        const h = w.heightAt(x, z);
+        if (h < SEA_LEVEL + 0.02 || h < y - 0.11 || h > y + 0.06 || this._railEndBlocked(x, z)) {
+          good = false;
+          break;
+        }
+      }
+      if (good) return s;
+    }
+    return 0;
   },
   // a drawn line over a town's square (255) or a single town's core (2)
   // away from its own ends (_railBlocks)
@@ -2880,6 +3034,54 @@ export const modern = {
           i = j;
         }
       }
+      // (round 39) nor along another stretch's highway: where this road
+      // would run within HW_TWIN of a road already laid (two lines out of
+      // one platform, a branch along its trunk), that road serves (round
+      // 38: two decks lay one over the other, their markings flickering)
+      const Tw = new Map();
+      for (const o of segs) {
+        if (o === s || !o.hw || !o.hy) continue;
+        const Q = o.pts,
+          nq = Q.length / 2;
+        for (let j = 0; j < nq; j++) {
+          if (!o.hw[j] || !Number.isFinite(o.hy[j])) continue;
+          const [x, z] = hwPoint(Q, j);
+          if (x < x0 - 2 || x > x1 + 2 || z < z0 - 2 || z > z1 + 2) continue;
+          const k = Math.floor(x) * 65536 + Math.floor(z);
+          let a = Tw.get(k);
+          if (!a) Tw.set(k, (a = []));
+          a.push(x, z, o === s.up ? 1 : 0);
+        }
+      }
+      // (a branch's road leaves its trunk's at the switch: there the two
+      // run together for a few tiles)
+      const JOIN_N = Math.round(5 / SPACING);
+      // (a road crossing another's passes over it on a few points: only a
+      // longer run beside it counts)
+      const tw = new Uint8Array(n);
+      if (Tw.size)
+        for (let i = 0; i < n; i++) {
+          const [x, z] = C[i];
+          const fx = Math.floor(x),
+            fz = Math.floor(z);
+          let hit = false;
+          for (let dx = -1; dx <= 1 && !hit; dx++)
+            for (let dz = -1; dz <= 1 && !hit; dz++) {
+              const a = Tw.get((fx + dx) * 65536 + fz + dz);
+              if (a) for (let m = 0; m < a.length && !hit; m += 3) if ((!a[m + 2] || i > JOIN_N) && Math.abs(a[m] - x) < HW_TWIN && Math.hypot(a[m] - x, a[m + 1] - z) < HW_TWIN) hit = true;
+            }
+          if (hit) tw[i] = 1;
+        }
+      for (let i = 0; i < n; ) {
+        if (!tw[i]) {
+          i++;
+          continue;
+        }
+        let j = i;
+        while (j < n && tw[j]) j++;
+        if (j - i > 4) for (let m = i; m < j; m++) st[m] = 0;
+        i = j;
+      }
     }
     // a street (not this highway's own road, mask 4) beside point i
     const street = (i) => {
@@ -2894,10 +3096,8 @@ export const modern = {
       return false;
     };
     // a branch starts on its trunk: its highway joins the trunk's there
-    let jA = false;
-    if (s.up?.hw)
-      for (let d = -6; d <= 6; d++)
-        if (s.up.hw[s.at + d]) jA = true;
+    // (round 39: where the trunk's deck runs past the switch, hwJoin)
+    const jA = hwJoin(s) != null;
     for (let i = 0; i < n; ) {
       if (st[i] !== 1) {
         i++;

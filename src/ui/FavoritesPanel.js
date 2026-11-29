@@ -227,16 +227,21 @@ export class FavoritesPanel {
       const war = k ? safe(() => civ.enemiesOf?.(k.id)?.length > 0, false) : false;
       let building = 0;
       for (const b of v.buildings || []) if (b?.alive && b.constructing) building++;
-      const doing = v.starving ? 'Short of food' : building ? `Raising ${building} building${building > 1 ? 's' : ''}` : war ? 'Its realm is at war' : 'Living in peace';
+      // (round 39) "Short of food" whenever the food bar is amber (the line
+      // flipped to "Raising 19 buildings" while the town still went hungry)
+      const low = v.starving || (v.foodCap > 0 && v.food / v.foodCap < 0.1);
+      const doing = low ? 'Short of food' : building ? `Raising ${building} building${building > 1 ? 's' : ''}` : war ? 'Its realm is at war' : 'Living in peace';
       return {
         name: v.name || 'Village',
-        sub: `${tier} · ${fmtNum(v.pop || 0)} people`,
+        // (round 39) a plain village's line is its people and realm ("Village ·
+        // 13 people · Elderley Mar…" was cut); a town or city keeps its rank
+        sub: `${v.tier >= 1 ? `${tier} · ` : ''}${fmtNum(v.pop || 0)} people`,
         place: kname(v.kingdom) || 'Unclaimed',
         color: kcolor(v.kingdom),
         doing,
         // (round 35) a starving town's bar, track and number are amber too
         // (it had only the bar's fill, empty at 0 food: nothing showed)
-        meter: v.foodCap > 0 ? { v: Math.max(0, Math.min(1, v.food / v.foodCap)), text: `${Math.floor(v.food)} / ${v.foodCap}`, label: 'Food', cls: v.starving || v.food / v.foodCap < 0.1 ? 'is-bad is-low' : '' } : null,
+        meter: v.foodCap > 0 ? { v: Math.max(0, Math.min(1, v.food / v.foodCap)), text: `${Math.floor(v.food)} / ${v.foodCap}`, label: 'Food', cls: low ? 'is-bad is-low' : '' } : null,
       };
     }
     if (e.kind === 'realm') {

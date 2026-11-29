@@ -59,8 +59,13 @@ function eraHouseAlt(g, K, style, lv, era, v, { acc, frame, roofTop, floors }) {
   const lift = style === 'mire' ? 0.24 : 0;
   const glassy = era >= 6;
   const fut = era >= 7;
+  // (round 39) the mire's pilotis: stout posts (a middle pair under a wide
+  // block) under a deck slab, as its own house stands; round 38's four
+  // matchstick legs under a four-storey block read as a crate on stilts
   const pil = (w, d, bz) => {
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.box((sx * (w - 0.1)) / 2, -0.3, bz + (sz * (d - 0.1)) / 2, 0.07, lift + 0.3, 0.07, K.stone);
+    const xs = w > 1.2 ? [-1, 0, 1] : [-1, 1];
+    for (const sx of xs) for (const sz of [-1, 1]) g.box((sx * (w - 0.14)) / 2, -0.4, bz + (sz * (d - 0.14)) / 2, 0.11, lift + 0.4, 0.11, K.stone);
+    g.box(0, lift - 0.05, bz, w + 0.1, 0.06, d + 0.1, K.timber2 ?? K.stone2);
   };
   if (v === 1) {
     const w = 0.92 + lv * 0.05,

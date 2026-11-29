@@ -160,7 +160,20 @@ function makeLabel(text, color, kind, banner = null) {
   sp.userData.text = text;
   sp.userData.color = color;
   sp.userData.banner = banner ? banner.symbol + '|' + banner.field : '';
+  // (round 39) drawn before its face had loaded (the fallback serif):
+  // redrawn once it has (CivLabels, fonts 'loadingdone')
+  sp.userData.face = `${big ? 800 : 600} ${px}px Cinzel`;
+  sp.userData.faceOk = faceLoaded(sp.userData.face, text);
   return sp;
+}
+
+// is the display face for this text loaded (true where the font API is missing)
+function faceLoaded(face, text) {
+  try {
+    return document.fonts?.check ? document.fonts.check(face, text) : true;
+  } catch {
+    return true;
+  }
 }
 
 // A label is a positioner (an Object3D, never drawn itself) whose image sits
@@ -362,11 +375,33 @@ export class Labels {
     this._fontReady = false;
     // player edits (names, colours, banners) show at once
     game.events?.on?.('edit', () => (this._syncT = 0));
+    // (round 39) both faces before the names are drawn again: realm names
+    // are set in Cinzel 800, town names in 600. Only 800 was waited for, and
+    // on a boot that skips the title screen "Elderley" was drawn in the
+    // fallback serif and stayed so.
     try {
-      document.fonts?.load?.(`800 46px Cinzel`).then(() => {
-        this._fontReady = true;
-        this.clear();
-      });
+      const fs = document.fonts;
+      if (fs?.load) {
+        Promise.all(['800 46px Cinzel', '600 30px Cinzel'].map((f) => fs.load(f))).then(
+          () => {
+            this._fontReady = true;
+            this.clear();
+          },
+          () => {},
+        );
+        // a face that arrives later (the Latin Extended part of an accented
+        // name, say) redraws every label drawn in the fallback before it
+        fs.addEventListener?.('loadingdone', () => {
+          let stale = false;
+          for (const m of [this.kLabels, this.vLabels])
+            for (const [id, sp] of m)
+              if (sp.userData.faceOk === false && faceLoaded(sp.userData.face, sp.userData.text)) {
+                m.delete(id);
+                stale = true;
+              }
+          if (stale) this._syncT = 0;
+        });
+      }
     } catch {
       /* fonts API unavailable */
     }

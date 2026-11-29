@@ -188,6 +188,25 @@ network back as it was, and only the realms whose lines changed are laid
 again. A train on a line that moved to a guideway, or back to rail, is
 taken off it.
 
+Round 39, ends and banks. A highway run ends at its street: its end is cut
+back only off the water or a steep cross slope, a run that would be cut
+back more than 1.5 tiles, ends within 2 tiles of a bore or is shorter than
+4 tiles is not built, and a raised end comes down on its ramp (never into
+the ground on the way). The drawn end ramps down to the ground and over its
+last tile lies on the ground across its width. A branch's road joins its
+trunk's only where the trunk's deck runs past the switch, starting at its
+level; no highway runs along another's. A rail bank falls to the ground on
+each side to its own toe (about 1:0.8, worked out at each point across the
+line); a bed higher than an embankment over the lowest ground across it
+rides on a bridge. No bore's mouth opens within 1.3 tiles of the water
+unless keeping it back would break the route's grade or pier cap; a bridge
+may run up to a headwall on the shore. Mouths within about 40 degrees,
+1.25 tiles along, 2.3 across and 0.6 in level share one headwall. A line
+end without a station is pulled back first to a clean spot (on the ground,
+not in a cut, no water within 1.3 tiles, off streets and plots, room for
+its platform on one side); its platform stands on a side with the ground
+for it, or is left out.
+
 ## Acceptance
 
 - A 600-year Medium run at default speed reaches the Future era in at least

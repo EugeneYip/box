@@ -953,6 +953,32 @@ export class UI {
     // 2. the rest go out into open ground or sea nearby, joined to their
     // realm's centre by a thin leader line; never over another realm's centre
     // and, where it can be helped, not over a neighbor's land
+    // (round 39) ...nor with its leader line through another name or across
+    // another leader: on the Vast World Map SOUTH KOREA hung under ROC, its
+    // leader running down past ROC's plate, and it read as Taiwan's
+    const leaders = [];
+    const cross = (ax, ay, bx, by, cx, cy, dx, dy) => {
+      const d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax),
+        d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax),
+        d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx),
+        d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+      return d1 * d2 < 0 && d3 * d4 < 0;
+    };
+    // how many names and leaders the line from (ax, ay) to (bx, by) runs through
+    const crossings = (ax, ay, bx, by) => {
+      let n = 0;
+      for (const o of placed) {
+        const l = o.l + 1,
+          t = o.t + 1,
+          r = o.r - 1,
+          b = o.b - 1;
+        if (Math.max(ax, bx) < l || Math.min(ax, bx) > r || Math.max(ay, by) < t || Math.min(ay, by) > b) continue;
+        const inside = (x, y) => x > l && x < r && y > t && y < b;
+        if (inside(ax, ay) || inside(bx, by) || cross(ax, ay, bx, by, l, t, r, t) || cross(ax, ay, bx, by, l, b, r, b) || cross(ax, ay, bx, by, l, t, l, b) || cross(ax, ay, bx, by, r, t, r, b)) n++;
+      }
+      for (const q of leaders) if (cross(ax, ay, bx, by, q[0], q[1], q[2], q[3])) n++;
+      return n;
+    };
     for (const it of items) {
       if (it.hit) continue;
       const e = it.e;
@@ -976,13 +1002,24 @@ export class UI {
             let cost = r + (ownNearest(it, x, y) ? 0 : 40) + (sc === 1 ? 0 : 6);
             if (e._mode === 'far' && e._spot === ri * 100 + ai && e._sc === sc) cost -= 12;
             if (best && cost >= best.cost) continue;
+            // (round 39) a leader through another name or leader costs a
+            // ring or two farther out
+            const ex = Math.min(rr, Math.max(l, it.sx)),
+              ey = Math.min(bb, Math.max(t, it.sy));
+            cost += 80 * crossings(it.sx, it.sy, ex, ey);
+            if (best && cost >= best.cost) continue;
             cost += 10 * overOthers(it, x, y, w);
             if (!best || cost < best.cost) best = { x, y, w, h, sc, i: ri * 100 + ai, cost };
           }
           if (best && best.cost < OV_RINGS[Math.min(ri + 1, OV_RINGS.length - 1)] * h) break;
         }
       }
-      if (best) put(it, best, 'far');
+      if (best) {
+        put(it, best, 'far');
+        const ex = Math.min(best.x + best.w / 2, Math.max(best.x - best.w / 2, it.sx)),
+          ey = Math.min(best.y + best.h / 2, Math.max(best.y - best.h / 2, it.sy));
+        leaders.push([it.sx, it.sy, ex, ey]);
+      }
     }
     // 3. still no room: the realm's banner pin marks it
     for (const it of items) {

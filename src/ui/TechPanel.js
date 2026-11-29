@@ -137,15 +137,18 @@ export function techPanel(ui, kingdomId) {
         const got = has(k, t.id);
         const now = res?.id === t.id || side?.id === t.id;
         const nowPct = res?.id === t.id ? res.pct : side?.id === t.id ? side.pct : null;
-        const reqs = (t.requires || []).map((r) => techDef(g, r)?.name || prettyId(r));
         const missing = (t.requires || []).filter((r) => !has(k, r)).map((r) => techDef(g, r)?.name || prettyId(r));
         const ul = Array.isArray(t.unlocks) ? t.unlocks : [];
         const more = ul.length > 1 ? ` and ${ul.length - 1} more` : '';
         const ready = !got && (t.requires || []).every((r) => has(k, r));
+        // (round 39) the tip holds only what the card does not show: the rest
+        // of what the art brings, else its description (its branch, state and
+        // needs are on the card; the four-part tip over Combustion Engine hid
+        // the Electricity card above it)
         col.append(
           el(
             'div',
-            { class: 'ws-techcard' + (t.side ? ' is-side' : '') + (got ? ' is-learned' : now ? ' is-now' : ready ? ' is-ready' : ' is-locked'), 'data-tip': [t.side ? `Side art · ${BRANCH_NAME[t.branch] || prettyId(t.branch || '')}` : '', t.description, Array.isArray(t.unlocks) && t.unlocks.length > 1 ? `Also ${got ? 'brought' : 'brings'}: ${t.unlocks.slice(1).join('; ')}` : '', got ? 'Learned' : now ? 'Being studied now' : ready ? 'Ready to study' : reqs.length ? `Needs ${reqs.join(', ')}` : ''].filter(Boolean).join(' · ') },
+            { class: 'ws-techcard' + (t.side ? ' is-side' : '') + (got ? ' is-learned' : now ? ' is-now' : ready ? ' is-ready' : ' is-locked'), 'data-tip': ul.length > 1 ? `Also ${got ? 'brought' : 'brings'}: ${ul.slice(1).join('; ')}` : t.description || null },
             el('span', { class: 'ws-techcard__state', html: uiIcon(got ? 'good' : now ? 'sparkle' : ready ? 'chev-right' : 'shield') }),
             el(
               'span',

@@ -1184,8 +1184,10 @@ export class Inspector {
       const era = eraOf(g, k);
       // (round 37) with the realm's name already a chip above, the row is
       // its "Era" (a building's card read "REALM · HEARTH ERA", no realm)
+      // (round 39) "Realm's era": under a cottage's "Built in · Hearth era"
+      // a bare "Era · Modern era" read as a contradiction
       const named = !this._chipNames?.has(String(k.name || '').toLowerCase());
-      html += `<section class="ws-dsec"><h5>${named ? 'Realm' : 'Era'}</h5><div class="ws-realm__line"><span class="ws-era is-era${era}">${uiIcon(ERA_ICON[era] || 'chronicle')}<span>${esc(eraNames()[era] || '')} era</span></span>${named ? `<span class="ws-realm__of">${esc(String(k.name || ''))}</span>` : ''}</div></section>`;
+      html += `<section class="ws-dsec"><h5>${named ? 'Realm' : "Realm's era"}</h5><div class="ws-realm__line"><span class="ws-era is-era${era}">${uiIcon(ERA_ICON[era] || 'chronicle')}<span>${esc(eraNames()[era] || '')} era</span></span>${named ? `<span class="ws-realm__of">${esc(String(k.name || ''))}</span>` : ''}</div></section>`;
     }
     if (k && isKingdom) {
       const era = eraOf(g, k);
@@ -1653,7 +1655,12 @@ export class Inspector {
       // floated ~90 px over a truck at the closest zoom
       // (round 31) and a creature's pin clears its head by ~5 px more (its
       // pointer covered a followed person's head at 2.5 on phones)
-      y = kind === 'vessel' ? y0 + Math.max(bh * 1.6 + 12 * px, 14 * px) : y0 + Math.max(bh * 2.3 + 5 * px, 19 * px);
+      // (round 39) a person is drawn about 3 times the picker's body
+      // height, hat included (a ruler's crown reaches a little higher):
+      // at 2.3 the caret still sat on a followed farmer's straw hat at 2.5 on
+      // phone portrait
+      const top = bh * (ref.job === 'king' ? 3.7 : 3.2);
+      y = kind === 'vessel' ? y0 + Math.max(bh * 1.6 + 12 * px, 14 * px) : y0 + Math.max(top + 5 * px, 19 * px);
     }
     const v = this._v.set(ref.x, y, ref.z).project(this.game.cameraRig.camera);
     if (v.z > 1 || v.z < -1) {
@@ -1670,22 +1677,41 @@ export class Inspector {
         .map((e) => e.getBoundingClientRect())
         .filter((r) => r.width > 0 && r.height > 0);
     }
-    const lw0 = pin.firstChild.offsetWidth || 60;
-    const box = { l: x - Math.max(10, lw0 / 2) - 4, r: x + Math.max(10, lw0 / 2) + 4, t: sy - 42, b: sy + 2 };
-    if (this._hudRects.some((r) => box.l < r.right && box.r > r.left && box.t < r.bottom && box.b > r.top)) {
+    const over = (b) => this._hudRects.some((r) => b.l < r.right && b.r > r.left && b.t < r.bottom && b.b > r.top);
+    // (round 39) only the marker itself under a panel hides the pin: a
+    // selected bus's whole pin went whenever its name tag touched the age
+    // chip, a news line or the card, so at 47 and 9 tiles it showed none.
+    // The name tag now moves aside, clear of the panel, or gives way to the
+    // marker alone.
+    if (over({ l: x - 8, r: x + 8, t: sy - 18, b: sy + 2 })) {
       pin.classList.remove('is-shown');
       return;
     }
-    pin.style.transform = `translate(${x.toFixed(1)}px, ${sy.toFixed(1)}px)`;
-    const lab = pin.firstChild;
-    const lw = lab.offsetWidth || 0;
-    const shift = Math.max(8, Math.min(innerWidth - 8 - lw, x - lw / 2)) - (x - lw / 2);
-    lab.style.transform = `translateX(calc(-50% + ${shift.toFixed(0)}px))`;
-    pin.classList.add('is-shown');
     // a followed or hidden creature keeps its name tag; otherwise show the marker only
     // (round 37: a selected vehicle keeps its name tag too: at 26-30 tiles a
     // selected bus was a 12 px ring among its loop's stop rings)
-    pin.classList.toggle('has-label', this.game.cameraRig.follow === ref || kind === 'building' || kind === 'vessel');
+    let label = this.game.cameraRig.follow === ref || kind === 'building' || kind === 'vessel';
+    const lab = pin.firstChild;
+    const lw = lab.offsetWidth || 60;
+    const half = Math.max(10, lw / 2) + 4;
+    let dx = 0;
+    if (label) {
+      const tagAt = (o) => ({ l: x + o - half, r: x + o + half, t: sy - 42, b: sy - 15 });
+      if (over(tagAt(0))) {
+        label = false;
+        for (const o of [half, -half, 2 * half, -2 * half])
+          if (x + o - half > 8 && x + o + half < innerWidth - 8 && !over(tagAt(o))) {
+            dx = o;
+            label = true;
+            break;
+          }
+      }
+    }
+    pin.style.transform = `translate(${x.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+    const shift = Math.max(8, Math.min(innerWidth - 8 - lw, x + dx - lw / 2)) - (x - lw / 2);
+    lab.style.transform = `translateX(calc(-50% + ${shift.toFixed(0)}px))`;
+    pin.classList.add('is-shown');
+    pin.classList.toggle('has-label', label);
   }
 
   update(dt) {

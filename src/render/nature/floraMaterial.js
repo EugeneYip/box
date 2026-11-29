@@ -17,6 +17,8 @@ import { CAM_CUT } from '../../core/CameraRig.js';
 export function createSharedUniforms(stateTexture, w, h) {
   const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
   white.needsUpdate = true;
+  const blank = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+  blank.needsUpdate = true;
   return {
     uTime: { value: 0 },
     uWind: { value: new THREE.Vector4(0.9, 0.4, 0.35, 0) },
@@ -39,14 +41,19 @@ export function createSharedUniforms(stateTexture, w, h) {
     uFungiGlow: { value: 1 },
     uHeightTex: { value: null },
     uHasHeight: { value: 0 },
+    // (round 39) the close-zoom cutaway's eased share per tree, for a
+    // TREE_CUT_N square of tiles from uTreeCutO (Vegetation.updateTreeCut)
+    uTreeCut: { value: blank },
+    uTreeCutO: { value: new THREE.Vector2(-1e4, -1e4) },
   };
 }
+export const TREE_CUT_N = 64;
 
 const VERT_PARS = /* glsl */ `
 attribute vec4 aInfo;
 uniform float uCut;
-uniform float uCutTan;
-uniform vec3 uCutT;
+uniform sampler2D uTreeCut;
+uniform vec2 uTreeCutO;
 #ifndef FLORA_DEPTH
 varying float vFCut;
 #endif
@@ -141,42 +148,19 @@ fLeafK *= mix(1.0, fPetalK, fPetal);
 transformed = mix(aPivot, transformed, mix(1.0, fLeafK, max(fLeaf, fPetal)));
 #ifndef FLORA_DEPTH
 // (round 31) the close-zoom cutaway reaches the trees: a whole tree that
-// stands on the sight line from the eye to the target (its trunk axis within
-// its crown's reach of the line plus a narrow cone round it), short of the
-// target itself, dissolves away (CameraRig CAM_CUT), so a trunk and its
-// leaves never fill the frame; trees off the line are left alone
+// stands on the sight line from the eye to the target, short of the target
+// itself, or whose crown comes close in front of the eye, dissolves away
+// (CameraRig CAM_CUT), so a trunk and its leaves never fill the frame.
+// (round 39) Which trees, and how far each is faded, is worked out on the
+// CPU per tree and eased, as buildings are (Vegetation.updateTreeCut), and
+// read here per tile: a tree is whole or gone, and passes through the dither
+// in a moment (judged here per vertex from the camera, a tree at the edge of
+// the test, or every tree on the line between 12 and 17 tiles, stood half
+// dithered as a screen-door ghost for as long as the camera held still)
 vFCut = 0.0;
 if (uCut > 0.001) {
-  vec3 fO = (modelMatrix * vec4(fOrigin, 1.0)).xyz;
-  float fTH = 2.0 * length(instanceMatrix[1].xyz);
-  vec3 fTc = uCutT - cameraPosition;
-  float fTD = length(fTc);
-  vec3 fTd = fTc / max(fTD, 1e-4);
-  float fLine = 0.0, fNear = 1e3;
-  for (int k = 0; k < 3; k++) {
-    vec3 q = fO + vec3(0.0, fTH * (0.25 + 0.3 * float(k)), 0.0) - cameraPosition;
-    float al = dot(q, fTd);
-    float r = (length(q - fTd * al) - 0.32 * fTH) / max(0.08, al * uCutTan * 0.3);
-    // (round 33) on the line all the way to the target: any part of the
-    // crown in the cone and short of the target by a little hides it (a
-    // conifer stood solid over the person at 4 tiles; the cut used to stop
-    // at 62-88% of the way, judged at one height of the crown only)
-    fLine = max(fLine, step(0.0, al) * (1.0 - smoothstep(fTD - 0.45, fTD - 0.08, al)) * (1.0 - smoothstep(0.6, 1.0, r)));
-    // how near the crown comes to the eye
-    fNear = min(fNear, length(q) - 0.3 * fTH);
-  }
-  // (round 33) only trees and boulders on the line, never the low plants
-  // (bushes, flowers, reeds, mushrooms: instance scale about 0.4, against
-  // 0.65 and more for trees): half-dissolved flowers round a followed
-  // person's feet left a stipple of single pixels on the paving at 2.5 tiles
-  fLine *= step(0.9, fTH);
-  // (round 33) and any tree whose crown comes within about two fifths of the
-  // target's distance of the eye dissolves wherever it stands in the frame
-  // (trunks and boughs filled its edges and bottom)
-  float fNearR = max(0.9, fTD * 0.42);
-  float fEye = 1.0 - smoothstep(fNearR * 0.75, fNearR, fNear);
-  // (sharpened: a half-cut tree drew a screen-door dot pattern over its crown)
-  vFCut = uCut * smoothstep(0.3, 0.7, max(fLine, fEye));
+  ivec2 fCq = fTile - ivec2(uTreeCutO);
+  if (fCq.x >= 0 && fCq.y >= 0 && fCq.x < ${TREE_CUT_N} && fCq.y < ${TREE_CUT_N}) vFCut = smoothstep(0.25, 0.75, texelFetch(uTreeCut, fCq, 0).r);
 }
 // canopy over units: leaf clusters pull in and thin out (trunks stay)
 float fOcc = texelFetch(uOcc, fTile, 0).r * uOccStrength * fLeaf;
@@ -458,8 +442,6 @@ if (uCloudParams.w > 0.0) {
 function patch(shader, shared, kind, depth) {
   for (const k in shared) shader.uniforms[k] = shared[k];
   shader.uniforms.uCut = CAM_CUT.uCut;
-  shader.uniforms.uCutTan = CAM_CUT.uCutTan;
-  shader.uniforms.uCutT = CAM_CUT.uCutT;
   const defs = (depth ? '#define FLORA_DEPTH\n' : '') + (kind === 'ground' ? '#define FLORA_GROUND\n' : '');
   shader.vertexShader = defs + shader.vertexShader.replace('#include <common>', '#include <common>\n' + VERT_PARS);
   shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', kind === 'ground' ? GROUND_BEGIN : FLORA_BEGIN);
