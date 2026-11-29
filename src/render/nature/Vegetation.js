@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { FLORA, FLORA_INFO, TILE, SEA_LEVEL } from '../../world/constants.js';
 import { hash2 } from '../../core/Random.js';
 import { buildAllModels } from './models.js';
-import { createSharedUniforms, createMaterials, createDecalMaterials } from './floraMaterial.js';
+import { createSharedUniforms, createMaterials, createDecalMaterials, TREE_CUT_N } from './floraMaterial.js';
+import { CAM_CUT } from '../../core/CameraRig.js';
 import { GroundCover } from './GroundCover.js';
 import { InstanceBatcher } from './InstanceBatcher.js';
 import { stageName, isTreeId, isMineral } from '../../sim/flora/species.js';
@@ -794,6 +795,126 @@ export class Vegetation {
     A.length = w;
     this.occTex.needsUpdate = true;
   }
+  // (round 39) The close-zoom cutaway for trees (CameraRig CAM_CUT), worked
+  // out here per tree and eased, as buildings are: a tree whose crown stands
+  // on the sight line from the eye to the target (short of the target), or
+  // comes within about two fifths of the target's distance of the eye in
+  // front of it, fades out whole and comes back when it is clear. Each
+  // tree's share goes into a small texture of the tiles round the camera
+  // (uTreeCut from uTreeCutO), read by the flora material. The test is the
+  // one the shader made per vertex before (round 33), on each tree's own
+  // placement (placeInstance), so the same trees go; but a tree is now
+  // either whole or gone at rest, never a half-dithered ghost.
+  updateTreeCut(dt) {
+    const u = this.uniforms;
+    const N = TREE_CUT_N;
+    let tex = this._tcTex;
+    if (!tex) {
+      tex = this._tcTex = new THREE.DataTexture(new Uint8Array(N * N), N, N, THREE.RedFormat, THREE.UnsignedByteType);
+      tex.minFilter = tex.magFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      u.uTreeCut.value = tex;
+      this._tcA = new Map(); // tile index (of the tree's origin) -> eased share
+      this._tcHit = new Set();
+      this._tcM = new Float32Array(16);
+      // each tree's placement (origin, height), kept until the ground or the
+      // flora changes
+      this._tcP = new Map();
+      const drop = () => this._tcP.clear();
+      for (const e of ['world:height', 'world:regenerated', 'world:flora']) this.game.events?.on?.(e, drop);
+    }
+    const A = this._tcA;
+    const hit = this._tcHit;
+    hit.clear();
+    const rig = this.game.cameraRig;
+    const world = this.world;
+    const W = world.w,
+      H = world.h;
+    const E = rig.camera.position,
+      T = CAM_CUT.uCutT.value;
+    // (as for buildings: only past half the overall strength, 14.5 tiles)
+    if (CAM_CUT.uCut.value > 0.5) {
+      const tdx = T.x - E.x,
+        tdy = T.y - E.y,
+        tdz = T.z - E.z;
+      const TD = Math.hypot(tdx, tdy, tdz) || 1e-4;
+      const dx = tdx / TD,
+        dy = tdy / TD,
+        dz = tdz / TD;
+      const tan = CAM_CUT.uCutTan.value;
+      const nearR = Math.max(0.9, TD * 0.42);
+      // the tiles a tree on the line or near the eye can stand on
+      const m = 3;
+      const x0 = Math.max(0, Math.floor(Math.min(E.x - nearR, T.x) - m)),
+        x1 = Math.min(W - 1, Math.ceil(Math.max(E.x + nearR, T.x) + m)),
+        z0 = Math.max(0, Math.floor(Math.min(E.z - nearR, T.z) - m)),
+        z1 = Math.min(H - 1, Math.ceil(Math.max(E.z + nearR, T.z) + m));
+      const M = this._tcM;
+      const P = this._tcP;
+      if (P.size > 20000) P.clear();
+      for (let ty = z0; ty <= z1; ty++)
+        for (let tx = x0; tx <= x1; tx++) {
+          const ti = ty * W + tx;
+          const f = world.flora[ti];
+          if (!f) continue;
+          let pl = P.get(ti);
+          if (!pl || pl.f !== f) {
+            const model = this.models[f];
+            if (!model) continue;
+            this.placeInstance(tx, ty, f, model.cfg, M, 0, model.heights[this.variantOf(tx, ty, f)]);
+            // its height as the shader judged it: twice its scale
+            pl = { f, x: M[12], y: M[13], z: M[14], th: 2 * Math.hypot(M[4], M[5], M[6]) };
+            P.set(ti, pl);
+          }
+          const ox = pl.x,
+            oy = pl.y,
+            oz = pl.z,
+            th = pl.th;
+          let line = 0,
+            near = 1e3;
+          for (let k = 0; k < 3; k++) {
+            const qx = ox - E.x,
+              qy = oy + th * (0.25 + 0.3 * k) - E.y,
+              qz = oz - E.z;
+            const al = qx * dx + qy * dy + qz * dz;
+            const ql = Math.hypot(qx, qy, qz);
+            const lat = Math.hypot(qx - dx * al, qy - dy * al, qz - dz * al);
+            const r = (lat - 0.32 * th) / Math.max(0.08, al * tan * 0.3);
+            if (al >= 0) line = Math.max(line, (1 - THREE.MathUtils.smoothstep(al, TD - 0.45, TD - 0.08)) * (1 - THREE.MathUtils.smoothstep(r, 0.6, 1.0)));
+            near = Math.min(near, ql - 0.3 * th);
+          }
+          // (only trees and boulders on the line, never the low plants)
+          if (th < 0.9) line = 0;
+          const eye = 1 - THREE.MathUtils.smoothstep(near, nearR * 0.75, nearR);
+          if (Math.max(line, eye) > 0.5) hit.add(Math.floor(oz) * W + Math.floor(ox));
+        }
+    }
+    if (!hit.size && !A.size) return;
+    const kin = 1 - Math.exp(-dt * 7),
+      kout = 1 - Math.exp(-dt * 4);
+    for (const i of hit) if (!A.has(i)) A.set(i, 0);
+    // the texture's square follows the eye and the target
+    const ox = Math.floor((E.x + T.x) / 2) - N / 2,
+      oz = Math.floor((E.z + T.z) / 2) - N / 2;
+    const data = tex.image.data;
+    data.fill(0);
+    for (const [i, a] of A) {
+      const goal = hit.has(i) ? 1 : 0;
+      const na = a + (goal - a) * (goal > a ? kin : kout);
+      if (na < 0.01 && !goal) {
+        A.delete(i);
+        continue;
+      }
+      A.set(i, na);
+      const qx = (i % W) - ox,
+        qz = Math.floor(i / W) - oz;
+      if (qx >= 0 && qz >= 0 && qx < N && qz < N) data[qz * N + qx] = Math.round(na * 255);
+    }
+    u.uTreeCutO.value.set(ox, oz);
+    tex.needsUpdate = true;
+  }
+
   // Per-tile glow light around glowcap groves (B = strength, A = hue), so
   // caps, pools and the trunks and plants nearby share one colour.
   updateGlowLight(c) {
@@ -963,6 +1084,7 @@ export class Vegetation {
     this.enableShadowLayer();
     const tOcc = performance.now();
     this.updateOcclusion(Math.min(dt, 0.1));
+    this.updateTreeCut(Math.min(dt, 1));
     this.occMs = this.occMs * 0.95 + (performance.now() - tOcc) * 0.05;
     this.ground.update(dt);
     this.emitLeaves(dt);
