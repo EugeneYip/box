@@ -57,10 +57,11 @@ const WALL_RISE = 1.2,
 // may cover no more than COVER_MAX of the lower frame or of the whole frame;
 // the lift may then take the pitch up to PITCH_MAX (past LIFT_MAX), the view
 // turns, and failing both the eye slides in toward the target (DOLLY_MIN of
-// the way at most)
+// the way at most) or, where that does not help, backs out (DOLLY_MAX)
 const COVER_K = 0.8,
   COVER_MAX = 0.25,
   DOLLY_MIN = 0.5,
+  DOLLY_MAX = 1.45,
   STEEP_MAX = 0.5;
 // yaw turns tried past the cap, nearest first
 const SWING = [35, -35, 70, -70, 105, -105, 140, -140, 180].map((d) => d * DEG);
@@ -671,10 +672,10 @@ export class CameraRig {
     return true;
   }
   // (round 39) How far along the line of sight (1 = where it is, down to
-  // DOLLY_MIN, never nearer the target than the close follow zoom) the eye
-  // must slide in for terrain to cover no more of the frame than the
-  // limits (_coverFrac); failing that, the share that leaves clearly less
-  // covered, or 1.
+  // DOLLY_MIN, never nearer the target than the close follow zoom; or out to
+  // DOLLY_MAX) the eye must move for terrain to cover no more of the frame
+  // than the limits (_coverFrac); failing that, the share that leaves
+  // clearly less covered, or 1.
   _coverDolly(pitch, c) {
     const v = this._dv || (this._dv = {});
     v.x = c.x;
@@ -688,6 +689,19 @@ export class CameraRig {
     let best = 1,
       bestOver = here - 0.08;
     for (let k = 0.92; k >= kMin - 1e-6; k -= 0.06) {
+      v.dist = c.dist * k;
+      const o = this._coverFrac(pitch, v, ty);
+      if (o <= 0.02) return k;
+      if (o < bestOver) {
+        bestOver = o;
+        best = k;
+      }
+    }
+    if (best < 1) return best;
+    // nothing in front of the target clears it (the target stands in a
+    // cleft, the wall beside it as high as the eye): the eye backs out
+    // along the line of sight, up to DOLLY_MAX, until it looks over the wall
+    for (let k = 1.15; k <= DOLLY_MAX + 1e-6; k += 0.15) {
       v.dist = c.dist * k;
       const o = this._coverFrac(pitch, v, ty);
       if (o <= 0.02) return k;
@@ -805,11 +819,14 @@ export class CameraRig {
       // (round 39) terrain still covering the frame at the pitch and yaw
       // the view settled on (no turn clears it, or the player holds the
       // yaw): the eye slides in along the line of sight, past the slope
-      if (c.dist < 16) k = Math.min(k, this._coverDolly(pitch, c));
+      if (c.dist < 16) {
+        const kc = this._coverDolly(pitch, c);
+        k = k < 1 ? Math.min(k, kc) : kc;
+      }
       // (in at once, back out slowly)
       if (this._dolly == null || k < this._dolly) this._dolly = k;
       else this._dolly += (k - this._dolly) * (1 - Math.exp(-dt * 2.5));
-      if (this._dolly < 0.999) P.set(T.x + (P.x - T.x) * this._dolly, T.y + (P.y - T.y) * this._dolly, T.z + (P.z - T.z) * this._dolly);
+      if (Math.abs(this._dolly - 1) > 0.001) P.set(T.x + (P.x - T.x) * this._dolly, T.y + (P.y - T.y) * this._dolly, T.z + (P.z - T.z) * this._dolly);
       const hx = Math.min(W.w - 1, Math.max(0, P.x)),
         hz = Math.min(W.h - 1, Math.max(0, P.z));
       const floor = Math.max(0, W.heightAt(hx, hz)) + 0.8;
