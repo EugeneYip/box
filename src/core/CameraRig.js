@@ -58,8 +58,18 @@ const WALL_RISE = 1.2,
 // the lift may then take the pitch up to PITCH_MAX (past LIFT_MAX), the view
 // turns, and failing both the eye slides in toward the target (DOLLY_MIN of
 // the way at most) or, where that does not help, backs out (DOLLY_MAX)
-const COVER_K = 0.8,
-  COVER_MAX = 0.25,
+// (round 41) A ray now counts as covered where the depth of field blurs
+// what it meets as near ground: nearer than COVER_K of the way to the plane
+// at the target's height and at a view depth under COVER_Z of the target's
+// distance (MiniatureDOF blurs from about 0.83 of the focus distance in);
+// round 39's 0.8 of the way missed a mountainside beside the target that
+// the blur turned into a third of the frame. The test runs under COVER_D
+// and, when a pitch was asked for, under COVER_DP (it ran under 16 only).
+const COVER_K = 0.93,
+  COVER_Z = 0.85,
+  COVER_MAX = 0.2,
+  COVER_D = 30,
+  COVER_DP = 60,
   DOLLY_MIN = 0.5,
   DOLLY_MAX = 1.45,
   STEEP_MAX = 0.5;
@@ -532,22 +542,31 @@ export class CameraRig {
         dx /= l;
         dy /= l;
         dz /= l;
-        // how far along the ray its covered stretch reaches
-        const L = COVER_K * (dy < -0.02 ? Math.min((B.ey - ty) / -dy, D) : D);
-        let c = 0;
+        // how far along the ray its covered stretch reaches (round 41: the
+        // near side of the depth of field's blur, see COVER_Z)
+        const zf = dx * B.fx + dy * B.fy + dz * B.fz;
+        const L = Math.min(COVER_K * (dy < -0.02 ? Math.min((B.ey - ty) / -dy, 1.3 * D) : 1.3 * D), (COVER_Z * D) / Math.max(0.3, zf));
+        let c = 0,
+          tp = 0,
+          hp = B.ey - Math.max(0, W.heightAt(Math.min(wMax, Math.max(0, B.ex)), Math.min(hMax, Math.max(0, B.ez))));
         for (let k = 1; k <= 20; k++) {
           const t = (k / 20) * 1.3 * D;
           const x = B.ex + dx * t,
             z = B.ez + dz * t;
           if (x < 0 || z < 0 || x > wMax || z > hMax) continue;
-          if (Math.max(0, W.heightAt(x, z)) + 0.05 > B.ey + dy * t) {
-            if (t <= L) c = 1;
+          const h = B.ey + dy * t - (Math.max(0, W.heightAt(x, z)) + 0.05);
+          if (h < 0) {
+            // (where between the samples the ray met the ground)
+            const tc = hp > 0 ? tp + ((t - tp) * hp) / (hp - h) : t;
+            if (tc <= L) c = 1;
             // (and whether the ground it meets round the target is a cliff)
             const sx = W.heightAt(x + 0.5, z) - W.heightAt(x - 0.5, z),
               sz = W.heightAt(x, z + 0.5) - W.heightAt(x, z - 0.5);
             if (Math.hypot(sx, sz) > 1.2) steep++;
             break;
           }
+          tp = t;
+          hp = h;
         }
         n++;
         hit += c;
@@ -619,12 +638,16 @@ export class CameraRig {
     // (round 39) close in, past LIFT_MAX up to PITCH_MAX when terrain
     // covers the frame
     const cap = Math.max(0, Math.min(near ? PITCH_MAX : LIFT_MAX, PITCH_MAX - pitch));
+    let cov = 0;
     const test = (p, full) => {
       let b = this._sightClear(p, v, ty) ? 0 : 1;
       if (!near || (b && !full)) return b;
-      b += this._coverFrac(p, v, ty);
+      cov = this._coverFrac(p, v, ty);
+      b += cov;
       if (b && !full) return b;
-      return b + Math.max(0, this._wallFrac(p, v, ty) - 0.3);
+      // (the wall beyond the target only close in, as before: a mountain
+      // range beyond a mid view is landscape)
+      return v.dist < 16 ? b + Math.max(0, this._wallFrac(p, v, ty) - 0.3) : b;
     };
     const out = this._liftOut || (this._liftOut = {});
     this._cfSteep = 0;
@@ -632,11 +655,13 @@ export class CameraRig {
       if (!test(pitch + l, false)) {
         out.lift = l;
         out.ok = true;
-        out.bad = 0;
+        out.bad = out.cov = 0;
         out.steep = near ? this._cfSteep : 0;
         return out;
       }
     out.bad = test(pitch + cap, true);
+    // (round 41) the blurred near ground's part of that, for _swing
+    out.cov = cov;
     out.lift = cap;
     out.ok = !out.bad;
     out.steep = near ? this._cfSteep : 0;
@@ -665,6 +690,11 @@ export class CameraRig {
     // the trouble has lasted HOLD_T (apply has already found that sliding
     // in cannot clear it): pressing F turned the view 35 degrees by itself
     if (this._followed() && dt < 1 && (!spoiled || (this._fAge || 0) < FOLLOW_CALM || (this._spoilT || 0) < HOLD_T)) return false;
+    // (round 41) past the close zooms (16 tiles; the cover test now runs to
+    // COVER_D) the view turns only as it arrives at a new spot: in live
+    // play a mid view is cleared by the lift and the slide in alone, so a
+    // pan over the hills never turns it
+    if (c.dist >= 16 && dt < 1) return false;
     this._swingT = spoiled ? 0.4 : 1;
     const v = this._swV || (this._swV = {});
     v.x = c.x;
@@ -673,13 +703,15 @@ export class CameraRig {
     // (a cliff in the frame weighs like a lift: a tenth of the frame past a
     // third about as much as 4 degrees)
     const cliff = (st) => 40 * Math.max(0, st - 0.35);
-    const hereCost = (here.ok ? here.lift / DEG : 1000 + 100 * here.bad) + cliff(here.steep);
+    // (round 41) blurred near ground counts twice: a sharp cliff beyond the
+    // target is less of a loss than a blurred one filling the foreground
+    const hereCost = (here.ok ? here.lift / DEG : 1000 + 100 * (here.bad + (here.cov || 0))) + cliff(here.steep);
     let best = null,
       bestCost = Infinity;
     for (const off of SWING) {
       v.yaw = c.yaw + off;
       const r = this._liftAt(pitch, v, ty, true);
-      const cost = (r.ok ? r.lift / DEG : 1000 + 100 * r.bad) + 0.12 * (Math.abs(off) / DEG) + cliff(r.steep);
+      const cost = (r.ok ? r.lift / DEG : 1000 + 100 * (r.bad + (r.cov || 0))) + 0.12 * (Math.abs(off) / DEG) + cliff(r.steep);
       if (cost < bestCost && cost < hereCost - 3) {
         bestCost = cost;
         best = off;
@@ -845,8 +877,11 @@ export class CameraRig {
       this._fAge = 0;
     } else this._fAge = (this._fAge || 0) + dt;
     const snap = dt >= 1;
-    if (c.dist < 30) {
-      const near = c.dist < 16;
+    // (round 41) the near-terrain test runs under COVER_D, and under
+    // COVER_DP when a pitch was asked for (it ran under 16 only: views at
+    // 16-23 tiles, or pitched at 16, were a third blurred mountainside)
+    const coverOn = c.dist < COVER_D || (this.manualPitch != null && c.dist < COVER_DP);
+    if (coverOn) {
       const ty = this.target.y;
       // what the terrain asks for, worked out at most every NEED_DT (see
       // NEED_DT): the lift, and the share of the way to slide in
@@ -857,22 +892,20 @@ export class CameraRig {
         const ndt = snap ? 1 : N.acc;
         N.t = NEED_DT;
         N.acc = 0;
-        let r = this._liftAt(pitch, c, ty, near);
+        let r = this._liftAt(pitch, c, ty, true);
         let kc = 1;
-        if (near) {
-          const spoiled = r.bad > 0.02;
-          this._spoilT = spoiled ? (this._spoilT || 0) + ndt : 0;
-          // following, the eye first tries to slide in past what spoils
-          // the view; the view turns only when that cannot clear it
-          // (_swing); otherwise the round-35 order: turn, then slide
-          let turn = true;
-          if (f && spoiled && !snap) {
-            kc = this._coverDolly(pitch + r.lift, c, ty);
-            turn = !this._kcOk;
-          }
-          if (turn && this._swing(pitch, c, ty, r, ndt)) r = this._liftAt(pitch, c, ty, near);
-          if (turn) kc = this._coverDolly(pitch + r.lift, c, ty);
+        const spoiled = r.bad > 0.02;
+        this._spoilT = spoiled ? (this._spoilT || 0) + ndt : 0;
+        // following, the eye first tries to slide in past what spoils the
+        // view; the view turns only when that cannot clear it (_swing);
+        // otherwise the round-35 order: turn, then slide
+        let turn = true;
+        if (f && spoiled && !snap) {
+          kc = this._coverDolly(pitch + r.lift, c, ty);
+          turn = !this._kcOk;
         }
+        if (turn && this._swing(pitch, c, ty, r, ndt)) r = this._liftAt(pitch, c, ty, true);
+        if (turn) kc = this._coverDolly(pitch + r.lift, c, ty);
         N.lift = r.lift;
         N.kc = kc;
         N.fresh = false;
@@ -895,7 +928,7 @@ export class CameraRig {
     // pitch, to the first point clear of the ground (raising it straight up
     // turned the view steeply down); only when no point within about two
     // thirds of the way is clear does it rise
-    if (c.dist < 30) {
+    if (coverOn) {
       const W = this.game.world;
       const T = this.target,
         P = cam.position;

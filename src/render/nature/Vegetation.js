@@ -88,6 +88,9 @@ const CANOPY_MAX = new Float32Array(32).fill(99);
 // tiles (inside its build radius) are not drawn,
 // so towns read as towns at far zoom (FloraSim.town marks the tiles)
 const TOWN_HIDE_DIST = 78;
+// (round 41) a near crown that would fill more than this share of the frame
+// fades out with the trees on the sight line (updateTreeCut)
+const CROWN_FRAC = 0.06;
 
 export class Vegetation {
   // Is this tile, or one beside it, built on or a street (the far-zoom urban
@@ -844,6 +847,15 @@ export class Vegetation {
         dz = tdz / TD;
       const tan = CAM_CUT.uCutTan.value;
       const nearR = Math.max(0.9, TD * 0.42);
+      // (round 41) the frame's right and up axes, for a crown's share of it
+      const cw = CAM_CUT.uCamW.value.elements;
+      const rx = cw[0],
+        ry = cw[1],
+        rz = cw[2],
+        ux = cw[4],
+        uy = cw[5],
+        uz = cw[6];
+      const asp = rig.camera.aspect || 1;
       // the tiles a tree on the line or near the eye can stand on
       const m = 3;
       const x0 = Math.max(0, Math.floor(Math.min(E.x - nearR, T.x) - m)),
@@ -886,7 +898,28 @@ export class Vegetation {
           }
           // (only trees and boulders on the line, never the low plants)
           if (th < 0.9) line = 0;
-          const eye = 1 - THREE.MathUtils.smoothstep(near, nearR * 0.75, nearR);
+          let eye = 1 - THREE.MathUtils.smoothstep(near, nearR * 0.75, nearR);
+          // (round 41) and a crown in front of the target that would fill
+          // more than CROWN_FRAC of the frame, wherever it stands in it: at 5
+          // tiles one opaque crown just past nearR filled a third of the
+          // left of the frame
+          if (eye < 0.5 && th >= 0.9) {
+            const cr = 0.3 * th;
+            const qx = ox - E.x,
+              qy = oy + 0.62 * th - E.y,
+              qz = oz - E.z;
+            const zc = qx * dx + qy * dy + qz * dz;
+            if (zc > 0.05 && zc < TD * 0.8) {
+              const k = 1 / (zc * tan);
+              const sx = (qx * rx + qy * ry + qz * rz) * (k / asp),
+                sy = (qx * ux + qy * uy + qz * uz) * k,
+                ry2 = cr * k,
+                rx2 = ry2 / asp;
+              const wx = Math.max(0, Math.min(1, sx + rx2) - Math.max(-1, sx - rx2)),
+                wy = Math.max(0, Math.min(1, sy + ry2) - Math.max(-1, sy - ry2));
+              if ((wx * wy * Math.PI) / 16 > CROWN_FRAC) eye = 1;
+            }
+          }
           if (Math.max(line, eye) > 0.5) hit.add(Math.floor(oz) * W + Math.floor(ox));
         }
     }
