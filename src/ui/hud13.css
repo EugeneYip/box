@@ -309,3 +309,72 @@
   white-space: normal;
   line-height: 1.3;
 }
+
+/* ---- (round 41) a tech card opens in place on a click or a tap: the whole
+   list of what it brings and its description, wrapped, nothing cut */
+.ws-techcard {
+  cursor: pointer;
+}
+.ws-techcard:focus-visible {
+  outline: 2px solid var(--ws-gold);
+  outline-offset: 1px;
+}
+.ws-techcard.is-open .ws-techcard__txt small,
+.ws-techcard.is-open .ws-techcard__item {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  -webkit-line-clamp: unset;
+  line-clamp: none;
+}
+.ws-techcard.is-open .ws-techcard__item {
+  display: block;
+  flex: 1 1 auto;
+}
+.ws-techcard.is-open .ws-techcard__brings {
+  align-items: flex-end;
+}
+.ws-techcard__desc {
+  margin-top: 1px;
+  color: var(--ws-ink-2);
+}
+.ws-techcard__desc[hidden] {
+  display: none !important;
+}
+/* "more" opens a card with a single unlock; a mouse has the hover tip */
+.ws-root:not(.is-touch) .ws-techcard__more.is-touchonly {
+  display: none;
+}
+/* touch: "and N more" is a 44 px target that takes no more room in the line
+   (its box runs into the card's padding above and below) */
+.is-touch .ws-techcard__brings {
+  overflow: visible;
+  align-items: center;
+}
+.is-touch button.ws-techcard__more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  margin: calc((1.3em - 44px) / 2) -6px calc((1.3em - 44px) / 2) 0;
+  padding: 0 6px 0 8px;
+  -webkit-tap-highlight-color: transparent;
+}
+.is-touch .ws-techcard.is-open .ws-techcard__txt small {
+  font-size: 13px;
+  line-height: 1.4;
+}
+.is-touch .ws-techcard.is-open .ws-techcard__brings {
+  align-items: flex-end;
+}
+/* tips on phones are 13 px */
+.is-touch .ws-pop {
+  font-size: 13px;
+}
+@media (max-width: 720px), (max-height: 500px) {
+  .ws-pop {
+    font-size: 13px;
+  }
+}
