@@ -2210,10 +2210,35 @@ export class Units {
           this._leanFloor(u);
           // (round 37) an idler left standing in a street's roadway steps
           // onto the sidewalk (daily.js _kerbSpot)
-          if (u.state === 'idle' && !u.target && !u.moving && !u._dl && !u.activity && !u.sleeping && !u.combat && !u._offd && !u.data.civ?.task && now >= (u._kerbT || 0)) {
+          // (round 41: a worker standing idle between the steps of a task
+          // that is not on the street, carrying goods to a door, say, too)
+          const tk = u.data.civ?.task;
+          if (u.state === 'idle' && !u.target && !u.moving && !u._dl && !u.activity && !u.sleeping && !u.combat && !u._offd && (!tk || (tk.b == null && tk.i != null && g.civ?.use?.[tk.i] !== 2 && tk.kind !== 'heal' && tk.kind !== 'ride')) && now >= (u._kerbT || 0)) {
             u._kerbT = now + 1.5;
             const k = this._kerbSpot?.(u.x, u.z, u.id);
             if (k && this.moveTo(u, k.x, k.z)) u.state = 'walk';
+          } else if (u.data.civ?.task?.b != null && !u._dl && !u.sleeping && !u.combat && now >= (u._kerbT || 0)) {
+            // (round 41) a builder or mender (a task at a building, not on
+            // the street) works from the street's sidewalk, not its roadway:
+            // the spot they walk to moves to the sidewalk, and one stopped
+            // short of it (arrival counts from 0.45 tiles off) steps across
+            const t = u.data.civ.task;
+            if (t.phase === 'go' && t.x != null) {
+              const k = this._kerbSpot?.(t.x, t.z, u.id);
+              if (k) {
+                t.x = k.x;
+                t.z = k.z;
+              }
+            } else if (t.phase === 'work' && !u.target && !u.moving) {
+              u._kerbT = now + 0.3;
+              const k = this._kerbSpot?.(u.x, u.z, u.id);
+              const d = k ? Math.hypot(k.x - u.x, k.z - u.z) : 0;
+              if (k && d < 1) {
+                const f = Math.min(1, 0.09 / Math.max(1e-3, d));
+                u.x += (k.x - u.x) * f;
+                u.z += (k.z - u.z) * f;
+              }
+            }
           }
         }
       } catch (err) {
