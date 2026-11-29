@@ -378,3 +378,12 @@
     font-size: 13px;
   }
 }
+
+/* ---- (round 41) upright phones: the Chronicle sheet keeps one height while
+   it is open (its tallest), so choosing a filter never moves the chips under
+   the finger (the sheet shrank 20 px, and 39 px for an empty filter) */
+@media (max-width: 720px) {
+  .ws-side.ws-chron {
+    height: 100vh;
+  }
+}
