@@ -135,39 +135,54 @@ export const town = {
     const R = this._townRoads(t);
     if (R.loopC !== undefined) return R.loopC;
     const w = this.world;
-    const box = new Map();
-    for (const i of R.all) {
-      const c = R.comp.get(i);
-      let b = box.get(c);
-      if (!b) box.set(c, (b = { n: 0, x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity }));
-      const x = i % w.w,
-        z = (i / w.w) | 0;
-      b.n++;
-      b.x0 = Math.min(b.x0, x);
-      b.x1 = Math.max(b.x1, x);
-      b.z0 = Math.min(b.z0, z);
-      b.z1 = Math.max(b.z1, z);
-    }
-    const cand = [...box]
-      .filter(([, b]) => b.n >= 4 && Math.hypot(b.x1 - b.x0, b.z1 - b.z0) >= 7)
-      .sort((a, b) => (a[0] === R.main ? -1 : b[0] === R.main ? 1 : b[1].n - a[1].n))
-      .slice(0, 4);
+    const cands = (list) => {
+      const box = new Map();
+      for (const i of list) {
+        const c = R.comp.get(i);
+        let b = box.get(c);
+        if (!b) box.set(c, (b = { n: 0, x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity }));
+        const x = i % w.w,
+          z = (i / w.w) | 0;
+        b.n++;
+        b.x0 = Math.min(b.x0, x);
+        b.x1 = Math.max(b.x1, x);
+        b.z0 = Math.min(b.z0, z);
+        b.z1 = Math.max(b.z1, z);
+      }
+      return [...box]
+        .filter(([, b]) => b.n >= 4 && Math.hypot(b.x1 - b.x0, b.z1 - b.z0) >= 7)
+        .sort((a, b) => (a[0] === R.main ? -1 : b[0] === R.main ? 1 : b[1].n - a[1].n))
+        .slice(0, 4);
+    };
     R.loopC = null;
     R.loopLine = false;
+    R.loopWide = false;
     // (round 41) a loop of three stops where one fits; else a line of three
     // stops the bus runs out and back (Elderley, the capital, with 74 street
     // tiles in stubs off its square, "couldn't hold a loop" while a hamlet
-    // of nine ran a bus)
-    for (const line of [false, true]) {
-      for (const [c, b] of cand)
-        if ((line || b.n >= 8) && this._townStops(t, c, line)) {
-          R.loopC = c;
-          R.loopLine = line;
-          break;
-        }
-      if (R.loopC != null) break;
-    }
+    // of nine ran a bus); each first on the streets where any vehicle may
+    // stop, then with the streets that run past the square too
+    for (const line of [false, true])
+      for (const wide of [false, true]) {
+        for (const [c, b] of cands(wide ? this._townWide(R) : R.all))
+          if ((line || b.n >= 8) && this._townStops(t, c, line, wide)) {
+            R.loopC = c;
+            R.loopLine = line;
+            R.loopWide = wide;
+            return c;
+          }
+      }
     return R.loopC;
+  },
+  // (round 41) The streets a bus may stop on, wider than a car's: those
+  // inside the paving round the hall door too (Fleet._paveMask), the streets
+  // that run past the square, off the square itself and the railway
+  _townWide(R) {
+    if (!R.wide) {
+      const rail = this.game.civ.railMask;
+      R.wide = [...R.comp.keys()].filter((i) => !rail?.[i]);
+    }
+    return R.wide;
   },
   // (round 41) The stops for a town's bus: a loop on the stretch it stands
   // on, the main one or the one a loop fits on; else a line out and back on
@@ -177,10 +192,11 @@ export const town = {
     const lc = this._townLoopComp(t);
     const cs = [this._townComp(t, v), R.main, lc].filter((c, j, a) => c != null && a.indexOf(c) === j);
     for (const line of [false, true])
-      for (const c of cs) {
-        const S = this._townStops(t, c, line);
-        if (S) return S;
-      }
+      for (const wide of [false, true])
+        for (const c of cs) {
+          const S = this._townStops(t, c, line, wide);
+          if (S) return S;
+        }
     return null;
   },
   // Every couple of seconds (Fleet.tick): the towns that keep a town fleet,
@@ -800,7 +816,7 @@ export const town = {
   // (round 41) line: three or four stops the bus runs out and back, in
   // order along the street (the result carries line: true), where no loop
   // fits: the stops need not stand off one another's line
-  _townStops(t, cid, line = false) {
+  _townStops(t, cid, line = false, wide = false) {
     const R = this._townRoads(t);
     const w = this.world;
     const civ = this.game.civ;
@@ -811,12 +827,14 @@ export const town = {
     const bld = (j) => use[j] === USE.BUILDING;
     // (the paving the terrain draws, less a tile: the ring and the bus stand clear of its edge)
     const pr = this._townPaved(t) - 0.9;
-    let inComp = R.all.filter((i) => R.comp.get(i) === cid);
+    // (round 41: wide, with the streets past the square, _townWide)
+    const base = wide ? this._townWide(R) : R.all;
+    let inComp = base.filter((i) => R.comp.get(i) === cid);
     // (round 37) a short stretch the square cuts off makes a loop of a few
     // tiles: the town's main streets instead, where they are much longer
     if (cid !== R.main) {
-      const nMain = R.all.reduce((a, i) => a + (R.comp.get(i) === R.main ? 1 : 0), 0);
-      if (inComp.length < nMain * 0.5) inComp = R.all.filter((i) => R.comp.get(i) === R.main);
+      const nMain = base.reduce((a, i) => a + (R.comp.get(i) === R.main ? 1 : 0), 0);
+      if (inComp.length < nMain * 0.5) inComp = base.filter((i) => R.comp.get(i) === R.main);
     }
     // a straight stretch of street (the way on and the way back both street,
     // nothing crossing) with a building on one side
