@@ -243,11 +243,15 @@ export class Popover {
     const vw = innerWidth;
     const floor = Math.min(innerHeight, t.closest('.ws-modal__body')?.getBoundingClientRect().bottom ?? innerHeight) - 6;
     const cards = [];
+    // (round 39) the cards of its own column count three times: the tip
+    // over Combustion Engine hid Electricity above it, the next card read
+    // down the column; beside the column it hides less that is being read
+    const col = t.closest('.ws-tech__col');
     for (const c of t.closest('.ws-tech__grid')?.querySelectorAll('.ws-techcard') || []) {
       if (c === t) continue;
       const b = c.getBoundingClientRect();
       if (!b.width || b.bottom <= ceil || b.top >= floor) continue;
-      cards.push({ b, wgt: c.classList.contains('is-now') ? 12 : c.classList.contains('is-ready') ? 2 : 1 });
+      cards.push({ b, wgt: (c.classList.contains('is-now') ? 12 : c.classList.contains('is-ready') ? 2 : 1) * (col && c.closest('.ws-tech__col') === col ? 3 : 1) });
     }
     const size = (maxW) => {
       this.el.style.maxWidth = maxW + 'px';
