@@ -1615,6 +1615,15 @@ export class Labels {
       // (round 37: 8 px at the overview zoom, where the ribbons are smallest
       // and the names many; SOUTH KOREA missed its place between NORTH KOREA
       // and JAPAN on the Great East Asia overview by a pixel)
+      // (round 41) with a town bus selected, a realm's or town's name over
+      // its loop (BrushCursor.loopRect: the route and its stops' names on
+      // screen) is dimmed, so the route reads through it (a realm's ribbon
+      // lay right across a selected bus's loop)
+      const LB = this.game.brushCursor?.loopRect;
+      if (LB && target > 0.22 && (c.kind === 'realm' || c.kind === 'town')) {
+        const q = plateOf(rect);
+        if (q.l < LB.r && q.r > LB.l && q.t < LB.b && q.b > LB.t) target = 0.22;
+      }
       if (target > 0.3) {
         const gx = c.kind === 'realm' ? (this._midOnly ? 12 : 8) : 5,
           gy = c.kind === 'realm' ? 6 : 2;

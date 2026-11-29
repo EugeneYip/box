@@ -623,21 +623,30 @@ export class BrushCursor {
       this.route.style(this.routeGold, 1, this.t);
       this.routeBack.visible = this.route.visible = true;
     } else if (this.route) this.routeBack.visible = this.route.visible = false;
+    // (round 41) the loop's box on screen (its line and its stops' names
+    // over them, CSS px), read by the town and realm names (labels.js),
+    // which dim inside it: a realm's ribbon lay across the loop
+    this.loopRect = n >= 2 ? this._loopRect(pts, stops) : null;
     // (round 37) a bus newly picked: the camera takes in its whole loop and
     // every stop (2 of 5 stop names were in view), once, and never while it
     // follows something (the follow camera keeps its own framing)
+    // (round 41) for 0.6 s of wall-clock time: on drawn-frame time a slow
+    // GPU kept re-framing for many seconds, undoing a camera move made
+    // meanwhile (a jump to the bus at 9 tiles came back out to the loop)
     if (bus !== this._loopBus) {
       this._loopBus = bus;
-      this._loopFrameT = n >= 2 ? 0.6 : 0;
+      this._loopFrameEnd = n >= 2 ? performance.now() + 600 : 0;
+      this._loopFramed = 0;
     }
     // (round 39) framed in the free view the HUD leaves (beside the card,
     // under the top bar, over the dock), measured again for a moment while
     // the card opens and settles: framed on the screen's middle, the loop lay
     // under the card and its north stop's name under the age chip
-    if (this._loopFrameT > 0) {
-      this._loopFrameT -= this._dt || 0;
+    // (and at least twice, however slow the frames)
+    if (this._loopFrameEnd && (performance.now() < this._loopFrameEnd || this._loopFramed < 2)) {
+      this._loopFramed++;
       if (n >= 2 && !g.cameraRig.follow) this._frameLoop(pts);
-    }
+    } else this._loopFrameEnd = 0;
     const next = stops && bus.mission.goal?.at === 'stop' ? bus.mission.goal.i : null;
     const cam = g.cameraRig.camera;
     for (let j = 0; j < Math.max(this.stopRings.length, stops?.length || 0); j++) {
@@ -699,6 +708,36 @@ export class BrushCursor {
   }
 
   // ease the camera to take in a loop of points [x, z, ...] (its yaw kept)
+  // (round 41) The screen box (CSS px) round a loop's points and its stops'
+  // name tags (about 17 px tall, 10 px over each stop), or null off screen.
+  _loopRect(pts, stops) {
+    const cam = this.game.cameraRig.camera;
+    const W = innerWidth,
+      H = innerHeight;
+    const v = this._lv || (this._lv = new THREE.Vector3());
+    const wd = this.game.world;
+    let l = Infinity,
+      r = -Infinity,
+      t = Infinity,
+      b = -Infinity;
+    const add = (x, z, up) => {
+      v.set(x, wd.surfaceAt(x, z), z).project(cam);
+      if (v.z > 1 || v.z < -1) return;
+      const sx = (v.x * 0.5 + 0.5) * W,
+        sy = (-v.y * 0.5 + 0.5) * H;
+      l = Math.min(l, sx - (up ? 50 : 8));
+      r = Math.max(r, sx + (up ? 50 : 8));
+      t = Math.min(t, sy - (up ? 34 : 8));
+      b = Math.max(b, sy + 8);
+    };
+    const n = pts.length / 2;
+    const step = Math.max(1, Math.floor(n / 48));
+    for (let i = 0; i < n; i += step) add(pts[i * 2], pts[i * 2 + 1], false);
+    for (const st of stops || []) add(st.x, st.z, true);
+    if (!(r > l && b > t) || r < 0 || l > W || b < 0 || t > H) return null;
+    return { l, r, t, b };
+  }
+
   _frameLoop(pts) {
     const rig = this.game.cameraRig;
     let x0 = Infinity,
@@ -726,6 +765,19 @@ export class BrushCursor {
       vr = null;
     }
     if (!vr || !(W > 0 && H > 0)) vr = { left: 0, top: 0, right: W || 1, bottom: H || 1 };
+    // (round 41) the news column at the side counts as taken even while it
+    // is empty: the event cards that came in a few seconds after the
+    // framing slid over the loop's west stops
+    try {
+      const fe = this.game.ui?.enabled ? this.game.ui.feed?.el : null;
+      const fr = fe && getComputedStyle(fe).display !== 'none' ? fe.getBoundingClientRect() : null;
+      if (fr && fr.width > 0 && fr.width < W * 0.45 && fr.left < W * 0.3) {
+        const left = Math.max(vr.left, fr.right + 6);
+        if (vr.right - left > Math.max(200, W * 0.3)) vr = { left, top: vr.top, right: vr.right, bottom: vr.bottom };
+      }
+    } catch {
+      /* the framing falls back to the free view */
+    }
     const rw = Math.max(120, vr.right - vr.left),
       rh = Math.max(120, vr.bottom - vr.top);
     let d = 14;
