@@ -298,3 +298,14 @@
 .ws-vehpick__glbl.is-cut {
   opacity: 0;
 }
+
+/* ---- (round 39) Favorites: a long sub line ("Town · 1,204 people · Isles
+   of Ruareva") wraps onto a second line instead of being cut */
+.ws-favs__sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  line-height: 1.3;
+}
