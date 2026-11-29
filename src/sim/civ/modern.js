@@ -133,6 +133,12 @@ const HW_TWIN = 0.7;
 const END_RISE = 0.5 * STOREY;
 // the stretch behind a line end without a station that holds its platform
 const END_PLAT = 1.2;
+// (round 39) a clean line end stands no deeper than END_CUT in a cut, with
+// no water within END_SEA tiles; its platform's centre line stands
+// PLAT_OFF off the track's (InfraRenderer: beside the ballast)
+const END_CUT = 0.05;
+const END_SEA = 1.3;
+const PLAT_OFF = 0.18;
 // a cut becomes a tunnel where it reaches this deep (a shallower one is filled)
 const TUN_DEEP = 0.45;
 // the approach to a station's platform or a switch may be this much steeper
@@ -151,6 +157,8 @@ const BORE = 5;
 const PORTAL_LEN = 0.6;
 // (round 37) the shortest bore (tiles under cover); a shorter one is filled
 const BORE_MIN = 2;
+// (round 39) no bore's mouth opens within this far of the water (tiles)
+const MOUTH_WET = 1.3;
 // where a level sits between the all-cut (0) and the all-fill (1) profile:
 // nearer the cut, since a tunnel is out of sight and a tall viaduct is not
 const CUT_BIAS = 0.3;
@@ -225,8 +233,8 @@ function gradePin(y, rp, k, v) {
 // steeper (BORE times the grade) inside its tunnels, out of sight, the way
 // a mountain railway climbs in a bore (round 33: refusing those routes
 // left 8 lines at Year 400).
-function gradeLevels(g, gc, f, lo, land, ds, G, clr, cover, y0, y1) {
-  let r = gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, null);
+function gradeLevels(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, wetGap = true) {
+  let r = gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, null, wetGap);
   const n = f.length;
   // (where a bore may climb: under its tunnels so far, and wherever the
   // ground stands over a straight climb from one end to the other)
@@ -243,13 +251,13 @@ function gradeLevels(g, gc, f, lo, land, ds, G, clr, cover, y0, y1) {
       any = any || !!steep[i];
     }
     if (!any) break;
-    const r2 = gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep);
+    const r2 = gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep, wetGap);
     if (r2.ex >= r.ex) break;
     r = r2;
   }
   return r;
 }
-function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep) {
+function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep, wetGap = true) {
   const n = f.length;
   // (the ends: a station's platform or the trunk's switch, met by an
   // approach ramp of up to APPROACH times the grade)
@@ -271,7 +279,8 @@ function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep) {
   // a cut run deep enough is a tunnel; a shallow one is filled to the ground
   const lo2 = Float32Array.from(lo);
   const tun = new Uint8Array(n);
-  let anyTun = false;
+  let anyTun = false,
+    wetRaised = false;
   // (the last pass only marks the bores of the level it settled on)
   for (let it = 0; it < 8; it++) {
     const last = it === 7;
@@ -328,7 +337,34 @@ function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep) {
             }
           }
         }
-
+        // (round 39) a mouth never opens within MOUTH_WET of the water: the
+        // line is raised out of the ground for that far in from the shore,
+        // so it rides up the bank on its bridge and goes under further in
+        // (round 38: a viaduct ran across a river into the foot of a bluff,
+        // or over the surf into a sea cliff, where no headwall may stand,
+        // and the deck stopped at the rock)
+        if (!last && wetGap)
+          for (const [from, st] of [
+            [i, 1],
+            [j - 1, -1],
+          ]) {
+            let wetNear = false;
+            for (let k = from - st, d = 0; k >= 0 && k < n; k -= st) {
+              d += Math.min(ds[st > 0 ? k + 1 : k], 3);
+              if (d > MOUTH_WET) break;
+              if (!land[k]) {
+                wetNear = true;
+                break;
+              }
+            }
+            if (!wetNear) continue;
+            for (let m = from, d = 0; m >= i && m < j; m += st) {
+              if (m !== from) d += Math.min(ds[st > 0 ? m : m + 1], 3);
+              if (d > MOUTH_WET) break;
+              lo2[m] = Math.max(lo2[m], g[m] + clr);
+              raised = wetRaised = true;
+            }
+          }
       } else if (!last) {
         for (let m = i; m < j; m++) lo2[m] = Math.max(lo2[m], g[m] + clr);
         raised = true;
@@ -346,7 +382,17 @@ function gradeLevels1(g, gc, f, lo, land, ds, G, clr, cover, y0, y1, steep) {
   // and that counts as breaking it)
   ex += Math.max(0, Math.abs(y[0] - y0) - 0.08) + Math.max(0, Math.abs(y[n - 1] - y1) - 0.08);
   for (let i = 0; i < n; i++) if (land[i] && !tun[i]) fill = Math.max(fill, y[i] - f[i]);
-  return { y, tun: anyTun ? tun : null, ex, fill };
+  return { y, tun: anyTun ? tun : null, ex, fill, wet: wetRaised };
+}
+// (round 39) gradeLevels with mouths kept back from the water (MOUTH_WET),
+// unless that breaks the grade or the pier cap a route is held to (ex, fill
+// over these) where the level without it does not: then the old level (a
+// line is never refused for it)
+function gradeLevelsW(ex, fill, ...a) {
+  const r = gradeLevels(...a, true);
+  if (!r.wet || (r.ex <= ex && r.fill <= fill)) return r;
+  const r2 = gradeLevels(...a, false);
+  return r2.ex <= ex && r2.fill <= fill ? r2 : r.ex + r.fill <= r2.ex + r2.fill ? r : r2;
 }
 // seg.ys: the level of each point (rail: the top of the bed; maglev: the
 // deck) under the grade cap (gradeLevels); a branch leaves its trunk at the
@@ -395,7 +441,7 @@ function trackLevels(w, seg, up) {
     const sub = (a) => a.subarray(k);
     const ds2 = Float32Array.from(sub(ds));
     ds2[0] = 0;
-    r = gradeLevels(sub(g), sub(g), sub(f), sub(lo), sub(land), ds2, G, mag ? MAG_MIN : 0.02, TUN_COVER, sh.y[k], f[n - 1]);
+    r = gradeLevelsW(GRADE_SLACK[seg.kind], FILL_MAX[seg.kind], sub(g), sub(g), sub(f), sub(lo), sub(land), ds2, G, mag ? MAG_MIN : 0.02, TUN_COVER, sh.y[k], f[n - 1]);
     // (where its own level cannot start from the other's, a bridge's deck
     // or a bank lifting it there, it keeps its own level all along: it
     // stepped up from one to the other between two points)
@@ -418,7 +464,7 @@ function trackLevels(w, seg, up) {
     seg.fillMax = r.fill;
     return;
   }
-  r = gradeLevels(g, g, f, lo, land, ds, G, mag ? MAG_MIN : 0.02, TUN_COVER, y0, f[n - 1]);
+  r = gradeLevelsW(GRADE_SLACK[seg.kind], FILL_MAX[seg.kind], g, g, f, lo, land, ds, G, mag ? MAG_MIN : 0.02, TUN_COVER, y0, f[n - 1]);
   seg.ys = r.y;
   seg.tun = r.tun;
   seg.gradeX = r.ex;
@@ -548,7 +594,7 @@ function hwLevels(w, seg) {
         }
       }
       const joinA = a === 0 && joins;
-      const r = gradeLevels(g, gc, f, lo, land, ds, GRADE.road, 0.035, HW_COVER, joinA ? joinY : f[0], f[m - 1]);
+      const r = gradeLevelsW(GRADE_SLACK.rail, FILL_MAX.rail, g, gc, f, lo, land, ds, GRADE.road, 0.035, HW_COVER, joinA ? joinY : f[0], f[m - 1]);
       // (a run that would break the road's grade, or stand on piers taller
       // than a line may, is not built: the track runs on without it)
       if (r.ex > GRADE_SLACK.rail || r.fill > FILL_MAX.rail) {
@@ -2585,21 +2631,41 @@ export const modern = {
       const fitPlat = (m, up) => off(m) <= up || off(m) === Infinity;
       const st = atStart ? 1 : -1,
         e = atStart ? 0 : n - 1;
+      // (round 39) a clean end: on the ground, not down in a cut (the
+      // ground is not dug out for it: a buffer stop in a cut was out of
+      // sight and its platform stood out of the slope as a pale slab), no
+      // water within END_SEA (on a sea cliff the platform hung over the
+      // surf), off the streets and plots, with room for its platform on
+      // the ground beside the line one side or the other (round 38: a
+      // platform and buffer stop jutted over the curb into a street, across
+      // a plot)
+      const strictOk = (m) => {
+        if (off(m) < -END_CUT || off(m) > END_RISE) return false;
+        const x = P[m * 2],
+          z = P[m * 2 + 1];
+        if (this._railEndBlocked(x, z)) return false;
+        for (let r = 0.4; r <= END_SEA + 1e-6; r += 0.45)
+          for (let k = 0; k < 8; k++) if (w.heightAt(x + Math.cos((k * Math.PI) / 4) * r, z + Math.sin((k * Math.PI) / 4) * r) < SEA_LEVEL + 0.02) return false;
+        return this._railPlatSide(P, m, st, seg.ys[m]) !== 0;
+      };
       // (never past the switch, nor into the last 2 tiles of the stretch)
       const ok = (m) => (atStart ? m <= seg.lock1 && arc[n - 1] - arc[m] >= 2 : m >= seg.lock0 && arc[m] >= 2);
-      const find = (up, reach) => {
+      const find = (up, reach, strict = false) => {
         for (let m = e; m >= 0 && m < n && ok(m) && Math.abs(arc[m] - arc[e]) <= reach; m += st) {
-          if (!fitEnd(m, up)) continue;
+          if (!fitEnd(m, up) || (strict && !strictOk(m))) continue;
           let good = true;
           for (let q = m + st; good && q >= 0 && q < n && Math.abs(arc[q] - arc[m]) <= END_PLAT; q += st) good = fitPlat(q, up);
           if (good) return m;
         }
         return -1;
       };
-      // at grade within a few tiles back; else the nearest end on no more
-      // than a low bank (EMB_MAX: never a viaduct's end in mid-air nor over
-      // the water); else at grade however far back
-      let found = find(END_RISE, 4);
+      // a clean end within a few tiles back (round 39), a little further;
+      // else at grade within a few tiles back; else the nearest end on no
+      // more than a low bank (EMB_MAX: never a viaduct's end in mid-air nor
+      // over the water); else at grade however far back
+      let found = find(END_RISE, 4, true);
+      if (found < 0) found = find(END_RISE, 7, true);
+      if (found < 0) found = find(END_RISE, 4);
       if (found < 0) found = find(EMB_MAX, Infinity);
       if (found < 0) found = find(END_RISE, Infinity);
       if (found < 0) return false;
@@ -2628,6 +2694,40 @@ export const modern = {
     const n = seg.pts.length / 2,
       e = atStart ? 0 : n - 1;
     return !seg.tun?.[e] && this._railEndOff(seg, e) <= EMB_MAX;
+  },
+  // (round 39) a street, a building or a plot under a point (or off the map)
+  _railEndBlocked(x, z) {
+    const w = this.world;
+    const tx = Math.floor(x),
+      tz = Math.floor(z);
+    if (!w.inBounds(tx, tz)) return true;
+    const u = this.use[tz * w.w + tx];
+    return u === USE.ROAD || u === USE.BUILDING || u === USE.PLOT;
+  },
+  // (round 39) the side of a line end (point m of P, st: +1 when the line
+  // runs on toward higher points) where a buffer stop's short platform
+  // fits on the ground beside the track at the bed's level y, off the
+  // streets and plots: +1 left, -1 right (of the line's heading at m), 0
+  // neither. The renderer draws it there (InfraRenderer._terminus).
+  _railPlatSide(P, m, st, y) {
+    const w = this.world;
+    const [tx, tz] = tanAt(P, m);
+    const bx = tx * st,
+      bz = tz * st; // back along the line from its end
+    for (const s of [1, -1]) {
+      let good = true;
+      for (const d of [0.1, 0.6, 1.1]) {
+        const x = P[m * 2] + bx * d - tz * s * PLAT_OFF,
+          z = P[m * 2 + 1] + bz * d + tx * s * PLAT_OFF;
+        const h = w.heightAt(x, z);
+        if (h < SEA_LEVEL + 0.02 || h < y - 0.11 || h > y + 0.06 || this._railEndBlocked(x, z)) {
+          good = false;
+          break;
+        }
+      }
+      if (good) return s;
+    }
+    return 0;
   },
   // a drawn line over a town's square (255) or a single town's core (2)
   // away from its own ends (_railBlocks)

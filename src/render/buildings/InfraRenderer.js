@@ -68,9 +68,14 @@ const EDIT_CELL = 2,
 const CHUNK = 64;
 const EMIT_MS = 10;
 // (round 37) mouths facing the same way closer than this across and along
-// (tiles) share one headwall
-const MOUTH_LAT = 1.8,
-  MOUTH_ALONG = 0.5;
+// (tiles) share one headwall (round 39: wider along and across, and turned
+// up to about 40 degrees apart, at levels at most MOUTH_DY apart; round
+// 38's pair a tile apart, one a little ahead of the other, kept two
+// headwalls whose wing walls zigzagged)
+const MOUTH_LAT = 2.3,
+  MOUTH_ALONG = 1.25,
+  MOUTH_DOT = 0.75,
+  MOUTH_DY = 0.6;
 // (round 39) a highway run's end: its centre dips this far under the
 // ground there and ramps up at the road's approach grade; over its last
 // HW_END_T tiles the deck turns to lie on the ground across, its edges
@@ -563,7 +568,11 @@ export class InfraRenderer {
         }
         // (a bore that runs on to the end of the stretch opens on the next)
         if (m + step < 0 || m + step >= n) continue;
-        if (g[m] < SEA_LEVEL + 0.02 || g[m + step] < SEA_LEVEL + 0.02) continue;
+        // (never in the water; round 39: a bridge may run up to a headwall
+        // on the shore, which round 38 left out, the deck stopping at the
+        // rock: the sim keeps mouths back from the water, MOUTH_WET, so
+        // this is rare)
+        if (g[m] < SEA_LEVEL + 0.02) continue;
         this._mouth(E, S[m], y[m], step, half, cover, kind);
       }
       i = j;
@@ -598,8 +607,8 @@ export class InfraRenderer {
           B = D[j];
         const dx = B.x - A.x,
           dz = B.z - A.z;
-        if (Math.abs(dx) > 3 || Math.abs(dz) > 3) continue;
-        if (A.tx * B.tx + A.tz * B.tz < 0.85) continue;
+        if (Math.abs(dx) > 3 || Math.abs(dz) > 3 || Math.abs(B.y - A.y) > MOUTH_DY) continue;
+        if (A.tx * B.tx + A.tz * B.tz < MOUTH_DOT) continue;
         if (Math.abs(dx * A.tx + dz * A.tz) > MOUTH_ALONG || Math.abs(dx * -A.tz + dz * A.tx) > MOUTH_LAT) continue;
         par[find(j)] = find(i);
       }
@@ -734,6 +743,8 @@ export class InfraRenderer {
       const bx = ax + dx * f,
         bz = az + dz * f;
       const gb = this._h(bx, bz);
+      // (round 39: never out over the water)
+      if (gb < SEA_LEVEL + 0.02) continue;
       const yb = Math.min(top - 0.05, Math.max(gb, y0) + 0.06);
       let buried = 0;
       for (const t of [0.35, 0.65, 1]) if (this._h(ax + dx * f * t, az + dz * f * t) > ya + (yb - ya) * t - 0.03) buried++;
@@ -842,12 +853,20 @@ export class InfraRenderer {
       const K = this._banks(x, z, tx, tz, y);
       E.quad([x + K.nx * BAL_T, y, z + K.nz * BAL_T], [x - K.nx * BAL_T, y, z - K.nz * BAL_T], [x - K.nx * K.oR, K.yR, z - K.nz * K.oR], [x + K.nx * K.oL, K.yL, z + K.nz * K.oL], COL.ballast2);
     }
-    if (!info?.station) {
-      const po = BAL_T + 0.1; // (beside the ballast)
+    // (round 39) the short platform stands on whichever side of the track
+    // has the ground for it at the bed's level, off the streets and plots
+    // (civ._railPlatSide); with neither, none (round 38: it jutted over a
+    // curb into the street, or stood out of a sea cliff as a pale slab)
+    const side = !info?.station ? (this.game.civ._railPlatSide?.(P, i, atStart ? 1 : -1, y) ?? 1) : 0;
+    if (side) {
+      // (the side is to the left of the line's own heading: out of its
+      // start, that is to the right of the way out)
+      const s = atStart ? -side : side;
+      const po = (BAL_T + 0.1) * s; // (beside the ballast)
       const cx = x - tx * 0.6 + px * po,
         cz = z - tz * 0.6 + pz * po;
       E.bar(cx - tx * 0.5, cz - tz * 0.5, cx + tx * 0.5, cz + tz * 0.5, y + 0.07, y + 0.07, 0.2, 0.09, COL.platform);
-      E.bar(cx - tx * 0.5 - px * 0.09, cz - tz * 0.5 - pz * 0.09, cx + tx * 0.5 - px * 0.09, cz + tz * 0.5 - pz * 0.09, y + 0.072, y + 0.072, 0.015, 0, COL.edge, 0, false);
+      E.bar(cx - tx * 0.5 - px * 0.09 * s, cz - tz * 0.5 - pz * 0.09 * s, cx + tx * 0.5 - px * 0.09 * s, cz + tz * 0.5 - pz * 0.09 * s, y + 0.072, y + 0.072, 0.015, 0, COL.edge, 0, false);
     }
     // the buffer stop: a red beam on two posts across the end of the rails
     E.bar(x - px * GAUGE * 0.75, z - pz * GAUGE * 0.75, x + px * GAUGE * 0.75, z + pz * GAUGE * 0.75, y + 0.1 * TS, y + 0.1 * TS, 0.05 * TS, 0.07 * TS, COL.buffer);
