@@ -1184,8 +1184,10 @@ export class Inspector {
       const era = eraOf(g, k);
       // (round 37) with the realm's name already a chip above, the row is
       // its "Era" (a building's card read "REALM · HEARTH ERA", no realm)
+      // (round 39) "Realm's era": under a cottage's "Built in · Hearth era"
+      // a bare "Era · Modern era" read as a contradiction
       const named = !this._chipNames?.has(String(k.name || '').toLowerCase());
-      html += `<section class="ws-dsec"><h5>${named ? 'Realm' : 'Era'}</h5><div class="ws-realm__line"><span class="ws-era is-era${era}">${uiIcon(ERA_ICON[era] || 'chronicle')}<span>${esc(eraNames()[era] || '')} era</span></span>${named ? `<span class="ws-realm__of">${esc(String(k.name || ''))}</span>` : ''}</div></section>`;
+      html += `<section class="ws-dsec"><h5>${named ? 'Realm' : "Realm's era"}</h5><div class="ws-realm__line"><span class="ws-era is-era${era}">${uiIcon(ERA_ICON[era] || 'chronicle')}<span>${esc(eraNames()[era] || '')} era</span></span>${named ? `<span class="ws-realm__of">${esc(String(k.name || ''))}</span>` : ''}</div></section>`;
     }
     if (k && isKingdom) {
       const era = eraOf(g, k);
@@ -1653,7 +1655,12 @@ export class Inspector {
       // floated ~90 px over a truck at the closest zoom
       // (round 31) and a creature's pin clears its head by ~5 px more (its
       // pointer covered a followed person's head at 2.5 on phones)
-      y = kind === 'vessel' ? y0 + Math.max(bh * 1.6 + 12 * px, 14 * px) : y0 + Math.max(bh * 2.3 + 5 * px, 19 * px);
+      // (round 39) a person is drawn about 3 times the picker's body
+      // height, hat included (a ruler's crown reaches a little higher):
+      // at 2.3 the caret still sat on a followed farmer's straw hat at 2.5 on
+      // phone portrait
+      const top = bh * (ref.job === 'king' ? 3.7 : 3.2);
+      y = kind === 'vessel' ? y0 + Math.max(bh * 1.6 + 12 * px, 14 * px) : y0 + Math.max(top + 5 * px, 19 * px);
     }
     const v = this._v.set(ref.x, y, ref.z).project(this.game.cameraRig.camera);
     if (v.z > 1 || v.z < -1) {
