@@ -1818,10 +1818,18 @@ export class BuildingRenderer {
         if (gate) continue;
         const [ax, az] = ins(x0, z0),
           [bx, bz] = ins(x1, z1);
+        // (round 39) each edge in two, with a post at its middle: the ground
+        // is shaped through the tile centres, so it bends halfway along an
+        // edge, and one straight rail from corner to corner floated over a
+        // dip or dug into a rise on rough ground
+        const mx = (ax + bx) / 2,
+          mz = (az + bz) / 2;
         const ay = world.heightAt(ax, az),
+          my = world.heightAt(mx, mz),
           by = world.heightAt(bx, bz);
         for (const [px, py, pz] of [
           [ax, ay, az],
+          [mx, my, mz],
           [bx, by, bz],
         ]) {
           const key = Math.round(px * 10) * 100000 + Math.round(pz * 10);
@@ -1829,7 +1837,10 @@ export class BuildingRenderer {
           postSet.add(key);
           posts.push([px, py, pz]);
         }
-        for (const ry of F.wall ? [F.rail[1] * 0.5] : F.rails) rails.push([ax, ay + ry * PS, az, bx, by + ry * PS, bz]);
+        for (const ry of F.wall ? [F.rail[1] * 0.5] : F.rails) {
+          rails.push([ax, ay + ry * PS, az, mx, my + ry * PS, mz]);
+          rails.push([mx, my + ry * PS, mz, bx, by + ry * PS, bz]);
+        }
       }
       if (st !== 'dune' && p.tiles.length >= Math.round(12 * Math.max(0.5, FOOTPRINT.scale ** 2))) {
         const ci = Math.floor(cz) * world.w + Math.floor(cx);
