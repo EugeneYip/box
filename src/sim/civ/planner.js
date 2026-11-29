@@ -907,6 +907,7 @@ export const planner = {
       for (const i of v.roadTiles) {
         if (this.use[i] !== USE.ROAD || doors.has(i)) continue;
         if (w.building[i] >= 0) continue; // a bridge deck or a gate
+        if (this.railMask?.[i] & 4) continue; // (round 41) a highway's end on its street
         const x = i % W,
           y = (i / W) | 0;
         if (Math.abs(x - hdx) <= 2 && Math.abs(y - hdz) <= 2) continue; // the square
