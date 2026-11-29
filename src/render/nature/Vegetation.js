@@ -38,7 +38,12 @@ const FLOWER_CULL = 41; // petals have fully closed (shader fade 28..40)
 const SHADOW_RADIUS = 72; // trees cast shadows only near the camera target
 const LOD3_DIST = 290; // 4-triangle canopy dots beyond (whole-map views of big worlds)
 const POLL_PER_FRAME = 4096;
-const REBUILD_BUDGET_MS = 4;
+// (round 41) the per-frame work after the camera moves is budgeted: in live
+// play at Year 676 a close-zoom frame spent 55-77 ms here (the highway mask
+// rebuilt for every change of any line, 10 000 tiles easing at once, every
+// person on the map marked under the canopy, 4 ms of chunk rebuilds)
+const REBUILD_BUDGET_MS = 2.5;
+const ANIM_PER_FRAME = 2500;
 
 // Kinds that do not grow: rendered at full size regardless of floraGrowth.
 const STATIC = new Uint8Array(32);
@@ -165,6 +170,10 @@ export class Vegetation {
     this.dispDry = new Float32Array(n);
     this.animFlag = new Uint8Array(n);
     this.animList = [];
+    // (round 41) when each easing tile was last stepped (animate steps at
+    // most ANIM_PER_FRAME a frame, each by its own elapsed time)
+    this.animT = new Float32Array(n);
+    this._animClock = 0;
     this._poll = 0;
     this._texDirty = true;
 
@@ -251,6 +260,7 @@ export class Vegetation {
   enqueue(i) {
     if (this.animFlag[i]) return;
     this.animFlag[i] = 1;
+    this.animT[i] = this._animClock;
     this.animList.push(i);
   }
 
@@ -293,23 +303,41 @@ export class Vegetation {
   }
 
   // Ease displayed values toward their targets; drop settled tiles.
+  // (round 41) At most ANIM_PER_FRAME tiles a frame, the oldest first, each
+  // stepped by the time since it was last stepped (capped at half a
+  // second), so a backlog of thousands (growth all over the map after a
+  // slow frame) is worked off over a few frames instead of in one.
   animate(dt) {
+    this._animClock += dt;
     const list = this.animList;
     if (!list.length) return;
     const world = this.world;
-    const kG = 1 - Math.exp(-dt * 2.6);
-    const kF = 1 - Math.exp(-dt * 5);
-    const kD = 1 - Math.exp(-dt * 1.5);
-    let w = 0;
-    for (let r = 0; r < list.length; r++) {
+    const T = this.animT;
+    const now = this._animClock;
+    const m = Math.min(list.length, ANIM_PER_FRAME);
+    const kept = this._animKeep || (this._animKeep = []);
+    kept.length = 0;
+    let lastDt = -1,
+      kG = 0,
+      kF = 0,
+      kD = 0;
+    for (let r = 0; r < m; r++) {
       const i = list[r];
+      const dti = Math.min(0.5, Math.max(dt, now - T[i]));
+      T[i] = now;
+      if (dti !== lastDt) {
+        lastDt = dti;
+        kG = 1 - Math.exp(-dti * 2.6);
+        kF = 1 - Math.exp(-dti * 5);
+        kD = 1 - Math.exp(-dti * 1.5);
+      }
       let settled = true;
       // growth
       const gT = this.growthTarget(i);
       let g = this.dispGrowth[i];
       if (g !== gT) {
         const dg = gT - g;
-        const step = dg * kG + Math.sign(dg) * dt * 0.04;
+        const step = dg * kG + Math.sign(dg) * dti * 0.04;
         g = Math.abs(step) >= Math.abs(dg) ? gT : g + step;
         this.dispGrowth[i] = g;
         if (g !== gT) settled = false;
@@ -328,7 +356,7 @@ export class Vegetation {
       let s = this.scorch[i];
       if (s !== sT) {
         if (sT > s) s = sT;
-        else s = Math.max(sT, s - dt * 0.04);
+        else s = Math.max(sT, s - dti * 0.04);
         this.scorch[i] = s;
         if (s !== sT) settled = false;
       }
@@ -343,9 +371,12 @@ export class Vegetation {
       }
       this.writeState(i);
       if (settled) this.animFlag[i] = 0;
-      else list[w++] = i;
+      else kept.push(i);
     }
-    list.length = w;
+    // (the ones not reached keep their turn; the stepped ones go to the back)
+    if (m < list.length) list.copyWithin(0, m);
+    list.length -= m;
+    for (let k = 0; k < kept.length; k++) list.push(kept[k]);
     this._texDirty = true;
   }
 
@@ -700,23 +731,34 @@ export class Vegetation {
       sz = Math.round(cdz / cl);
     let sig = (sx + 2) * 5 + (sz + 2);
     if (craft) sig = (Math.imul(sig, 31) + ((craft.z | 0) * W + (craft.x | 0)) * 3 + 2) | 0;
+    // (round 41) only the people and carts round the view: the canopy fade
+    // shows up close only, and every person on the map (2000 late in the
+    // game, the first 1000 of them) was marked each time anyone moved
+    const R = Math.min(140, 14 + rig.cur.dist * 1.4);
+    const bx0 = rig.target.x - R,
+      bx1 = rig.target.x + R,
+      bz0 = rig.target.z - R,
+      bz1 = rig.target.z + R;
+    const inBox = (o) => o.x >= bx0 && o.x <= bx1 && o.z >= bz0 && o.z <= bz1;
     // land vehicles: siege engines (rams, catapults) always open the canopy
     // around them; carts and caravans more gently
     const fl = g.fleet?.list || [];
     const veh = this._occVeh || (this._occVeh = []);
     veh.length = 0;
-    for (let k = 0, m = Math.min(fl.length, 400); k < m; k++) {
+    for (let k = 0, m = fl.length; k < m && veh.length < 400; k++) {
       const v = fl[k];
-      if (!v || !v.alive || v.cls !== 'land' || v === craft || typeof v.x !== 'number') continue;
+      if (!v || !v.alive || v.cls !== 'land' || v === craft || typeof v.x !== 'number' || !inBox(v)) continue;
       veh.push(v);
       sig = (Math.imul(sig, 31) + ((v.z | 0) * W + (v.x | 0)) * 3 + (v.def?.siege ? 1 : 0)) | 0;
     }
-    const n = Math.min(list.length, 1000);
-    for (let k = 0; k < n; k++) {
+    const near = this._occNear || (this._occNear = []);
+    near.length = 0;
+    for (let k = 0, m = list.length; k < m && near.length < 1000; k++) {
       const un = list[k];
-      if (!un.alive || un.data?.hidden || un.data?.inside) continue;
+      if (!un.alive || un.data?.hidden || un.data?.inside || !inBox(un)) continue;
       const kind = un.def?.kind;
       if (kind !== 'humanoid' && kind !== 'monster' && !((un.def?.mass ?? 0) >= 3)) continue;
+      near.push(un);
       const tx = un.x | 0,
         tz = un.z | 0;
       const strong = un === sel || un === fol || un.job === 'soldier' || un.job === 'king' || kind === 'monster' ? 2 : kind === 'humanoid' ? 1 : 3;
@@ -761,12 +803,10 @@ export class Vegetation {
         mark(tx + 2 * sx - sz, tz + 2 * sz + sx, s * 0.6);
         if (v.def?.siege) mark(tx + 3 * sx, tz + 3 * sz, 0.65);
       }
-      for (let k = 0; k < n; k++) {
-        const un = list[k];
-        if (!un.alive || un.data?.hidden || un.data?.inside) continue;
+      for (let k = 0; k < near.length; k++) {
+        const un = near[k];
         const kind = un.def?.kind;
         const big = !(kind === 'humanoid' || kind === 'monster') && (un.def?.mass ?? 0) >= 3;
-        if (kind !== 'humanoid' && kind !== 'monster' && !big) continue;
         const v = un === sel || un === fol ? 1 : un.job === 'soldier' || un.job === 'king' || kind === 'monster' ? 0.92 : big ? 0.45 : 0.7;
         const tx = un.x | 0,
           tz = un.z | 0;
@@ -1021,12 +1061,28 @@ export class Vegetation {
     const ver = civ?.infraVersion;
     if (ver == null || ver === this._hwVer) return;
     this._hwVer = ver;
+    // (round 41) the version moves with every rail, power line and highway
+    // change (about every 10 s late in the game) and the mask was rebuilt and
+    // compared over the whole map each time (7-20 ms a frame): it is rebuilt
+    // only when the highways themselves changed
+    const segs = civ.highways?.() || [];
+    let sig = segs.length;
+    for (const seg of segs) {
+      const P = seg.pts,
+        hw = seg.hw;
+      if (!P) continue;
+      sig = (Math.imul(sig, 31) + P.length) | 0;
+      for (let i = 0; i < P.length; i += 7) sig = (Math.imul(sig, 31) + ((P[i] * 64) | 0)) | 0;
+      if (hw) for (let i = 0; i < hw.length; i += 3) sig = (Math.imul(sig, 7) + (hw[i] ? 1 : 0)) | 0;
+    }
+    if (this._hwMask && sig === this._hwSig) return;
+    this._hwSig = sig;
     const world = this.world;
     const W = world.w,
       H = world.h;
     const m = new Uint8Array(world.size);
     const R = 0.62 / 2 + 0.14 + 1; // the deck's half width and a tile
-    for (const seg of civ.highways?.() || []) {
+    for (const seg of segs) {
       const P = seg.pts,
         hw = seg.hw;
       if (!P) continue;
@@ -1052,19 +1108,9 @@ export class Vegetation {
     }
     const old = this._hwMask;
     this._hwMask = m;
-    for (const c of this.chunks) {
-      if (c.dirty) continue;
-      let ch = false;
-      for (let ty = c.y0; ty <= c.y1 && !ch; ty++)
-        for (let tx = c.x0; tx <= c.x1; tx++) {
-          const i = ty * W + tx;
-          if ((old ? old[i] : 0) !== m[i] && world.flora[i]) {
-            ch = true;
-            break;
-          }
-        }
-      if (ch) c.dirty = true;
-    }
+    // (one pass over the map: the chunks of the tiles whose mask changed)
+    const fl = world.flora;
+    for (let i = 0, n = world.size; i < n; i++) if ((old ? old[i] : 0) !== m[i] && fl[i]) this.chunks[Math.floor(Math.floor(i / W) / CHUNK) * this.cw + Math.floor((i % W) / CHUNK)].dirty = true;
   }
   update(dt) {
     const g = this.game;

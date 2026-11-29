@@ -19,7 +19,10 @@ const PLANT = PROP.plant ?? 1;
 // biome palette with soft bilinear blending across tile borders, and swayed
 // by the same wind as the trees. Grass normals point up so it is lit like the
 // ground it grows from. Ground cover never casts shadows but receives them.
-const CHUNK = 32;
+// (round 41: 16, from 32: a 32-tile chunk of grass and plants, about 5000
+// instances, took 5-20 ms to build, and the frames after a camera move
+// built one each)
+const CHUNK = 16;
 const MAX_DIST = 80; // camera distance beyond which ground cover is off
 const TAU = Math.PI * 2;
 
@@ -670,7 +673,7 @@ export class GroundCover {
         this.buildChunk(c);
         c.state = c.count && this._frustum.intersectsSphere(c.sphere) ? (dd > near ? 2 : 1) : 0;
         changed = true;
-        if (!firstFill && performance.now() - t0 > 3) break;
+        if (!firstFill && performance.now() - t0 > 2) break; // (round 41: 2 ms, from 3)
       }
       this._filled = true;
     }
