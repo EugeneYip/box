@@ -326,7 +326,11 @@ export const politics = {
     let heir = null;
     const pools = [];
     if (cap && cap.alive) pools.push(cap);
-    for (const vid of k.villages) if (vid !== k.capital) pools.push(this.villages[vid]);
+    // (round 41) the realm's other towns nearest the capital first
+    const rest = [];
+    for (const vid of k.villages) if (vid !== k.capital && this.villages[vid]) rest.push(this.villages[vid]);
+    if (cap && rest.length > 1) rest.sort((a, b) => geoDist(this.world, a.cx, a.cz, cap.cx, cap.cz) - geoDist(this.world, b.cx, b.cz, cap.cx, cap.cz));
+    pools.push(...rest);
     for (const v of pools) {
       if (!v || !v.alive) continue;
       for (const u of v.members) {
@@ -359,7 +363,11 @@ export const politics = {
       }
     }
     if (heir) {
-      if (heir.village !== k.capital && cap && cap.alive) this._moveMember(heir, cap);
+      // (round 41) the heir comes to the capital from within reach of it
+      // (World Map: MOVE_OWN tiles, as every other move inside a realm);
+      // an heir farther off rules from their own town (an 85-tile move on
+      // Vast)
+      if (heir.village !== k.capital && cap && cap.alive && (!this._moveReach || this._moveReach(this.villages[heir.village], cap, k.id))) this._moveMember(heir, cap);
       this.crown(k, heir);
       this._note(abdicated ? `${deadName} abdicates; ${heir.name} rules ${this._kn(k)}` : `${deadName} dies; ${heir.name} rules ${this._kn(k)}`, 'info', { x: heir.x, z: heir.z }, 'succ' + k.id, 20);
       // a contested succession can split a large realm
