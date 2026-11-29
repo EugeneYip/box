@@ -177,6 +177,7 @@ export class Civilization {
     this._noteT = new Map();
     this.history = []; // full civ chronicle: {t, text, kind, x, z}
     this._techFirst = new Set();
+    this._eraFirstY = null; // (tech.js: the year the first realm entered each era, for this world)
     this._initModern(); // rails, power lines (modern.js)
     this._initCultures();
     this.battles = [];

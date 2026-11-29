@@ -17,6 +17,12 @@ const ARRIVED = 1,
 const CARRY_MAX = { wood: 32, stone: 18, food: 40, gold: 3 };
 const FAR_PATHS = 10; // of a tick's 16 searches, most a far walker takes at coarse steps on a big map
 const CHILD_AGE_RATE = 1.7; // extra years per year while a child (childhood ~6 game years)
+// (round 41) the school day as units/daily.js keeps it (SCHOOL_H0 to
+// SCHOOL_END): no child's chore in it; and the hour a child's light chores
+// end for the day
+const SCHOOL_H0 = 7.5,
+  SCHOOL_END = 15.2,
+  CHORE_END = 15.5;
 // (round 39) the tiles one long walk's search may spend (it was 32,000, up to
 // 190 ms in one tick); a walk cut short goes as far as the search got and asks
 // again from there, up to LONG_LEGS times for the same goal
@@ -2190,33 +2196,25 @@ export const brain = {
       this._go(u, x, z, 2.5);
       return;
     }
-    if (u.age >= 7) {
-      let t = d.task;
-      if (!t || t.kind !== 'chore') {
-        const w = this.world;
-        let cx = u.x + this.rng.float(-1.5, 1.5),
-          cz = u.z + this.rng.float(-1.5, 1.5);
-        if (v.plots.length && this.rng.chance(0.5)) {
-          const pl = v.plots[(this.rng.next() * v.plots.length) | 0];
-          const i = pl.tiles[(this.rng.next() * pl.tiles.length) | 0];
-          if (i != null && Math.hypot((i % w.w) - u.x, ((i / w.w) | 0) - u.z) < 8) {
-            cx = (i % w.w) + 0.5;
-            cz = ((i / w.w) | 0) + 0.5;
-          }
-        }
-        t = d.task = { kind: 'chore', x: cx, z: cz, phase: 'go', t: 0, anim: this.rng.chance(0.5) ? 'harvest' : 'dig' };
+    // (round 41) The older children help lightly, as the daily round has
+    // them do (units/daily.js _dlHelp: water from the well, the hens fed,
+    // the animals minded), never in the fields, and not in school hours. The
+    // chore here used to send them onto the town's plots to dig or harvest,
+    // read "Mining" or "Harvesting" (0.78% of the school day's samples), and
+    // ran on past the school bell. A chore of the old kind left on a child
+    // ends here.
+    if (d.task?.kind === 'chore') {
+      d.task = null;
+      if (u.state === 'work') u.state = 'idle';
+      u.data.workAnim = null;
+    }
+    if (u.age >= 8) {
+      const U = this.game.units;
+      const h = this.game.time.hour ?? 12;
+      const school = !!this.game.settings?.dayNight && h >= SCHOOL_H0 && h < SCHOOL_END && !!U._dlSchool?.(v);
+      if (!school && !u.target && h < CHORE_END && U._dlHelp && this.rng.chance(0.12)) {
+        if (U._dlHelp(u, v, U._dlPlaces(v), U._homeOf?.(u, v), () => this.rng.next())) return;
       }
-      if (t.phase === 'go') {
-        const r = this._go(u, t.x, t.z, 0.4);
-        if (r === FAIL) d.task = null;
-        if (r !== ARRIVED) return;
-        t.phase = 'work';
-        t.t = 14 + this.rng.next() * 12;
-      }
-      this._work(u, t.anim, t.x + 0.3, t.z + 0.3);
-      t.t -= dt;
-      if (t.t <= 0) d.task = null;
-      return;
     }
     if (!u.target && this.rng.chance(0.05)) {
       this._wanderNear(u, x, z, 2.5, 1);

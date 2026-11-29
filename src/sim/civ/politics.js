@@ -40,9 +40,12 @@ export const WOUND_YEARS = 5;
 // century in the 200s and 400s, and only 16 realms were left. The crown must
 // be UNION_FROM years old, its alliance UNION_ALLY years old and at opinion
 // UNION_FIRM or more, and the two at peace for UNION_PEACE years)
+// (round 41: 0.08 to 0.06; unions ended 7-12 crowns a run by Year 600, and
+// up to 16 once fewer were conquered, taking most of the one-town realms
+// that were left)
 const UNION_FROM = 60,
   UNION_TO = 120,
-  UNION_P = 0.08,
+  UNION_P = 0.06,
   UNION_FIRM = 60,
   UNION_ALLY = 15,
   UNION_PEACE = 25;
@@ -54,11 +57,29 @@ const UNION_FROM = 60,
 // after each stand: LAST_HOLD_FADE) and buys peace, and a crown weighs a war
 // on a one-town realm at LONE_WAR of the usual odds (at half the time and 0.8,
 // with rarer unions, 24-26 realms stood at Year 600: a few too many).
+// (round 41: one-town realms alive at Year 600 fell from 10 to 4 over two
+// rounds, and crowns ended by conquest rose from 5 to 20. In three Medium
+// runs to Year 600, 11-18 crowns fell by conquest, half of all the towns
+// taken were taken from realms of one or two towns, and a crown took up to
+// four realms in a century and a half.) A crown takes
+// at most one realm's last town in ANNEX_YEARS: after that the last town of
+// any realm it besieges holds out and buys peace with tribute, whatever the
+// odds. A small realm (two towns or fewer) that loses a town makes peace at
+// once, the victor sated, so taking such a realm whole needs more than one
+// war, and a crown weighs a war on a two-town realm at TWO_WAR of the usual
+// odds. A last town holds out LAST_HOLD of the time, and a stand made
+// HOLD_MEMORY years ago no longer counts against it (realms of 300-600 years
+// fell once their old stands had worn the odds down), and the world's pace
+// of war counts no more than WAR_REALMS realms (_warGap).
 const SMALL_TRUCE = 25,
   SMALL_TRUCE_MORE = 10,
-  LAST_HOLD = 0.4,
-  LAST_HOLD_FADE = 0.5,
-  LONE_WAR = 0.85;
+  LAST_HOLD = 0.6,
+  LAST_HOLD_FADE = 0.7,
+  HOLD_MEMORY = 60,
+  LONE_WAR = 0.7,
+  TWO_WAR = 0.85,
+  ANNEX_YEARS = 100,
+  WAR_REALMS = 20;
 
 export const politics = {
   // ---------------------------------------------------------------- kingdoms
@@ -313,7 +334,11 @@ export const politics = {
     let heir = null;
     const pools = [];
     if (cap && cap.alive) pools.push(cap);
-    for (const vid of k.villages) if (vid !== k.capital) pools.push(this.villages[vid]);
+    // (round 41) the realm's other towns nearest the capital first
+    const rest = [];
+    for (const vid of k.villages) if (vid !== k.capital && this.villages[vid]) rest.push(this.villages[vid]);
+    if (cap && rest.length > 1) rest.sort((a, b) => geoDist(this.world, a.cx, a.cz, cap.cx, cap.cz) - geoDist(this.world, b.cx, b.cz, cap.cx, cap.cz));
+    pools.push(...rest);
     for (const v of pools) {
       if (!v || !v.alive) continue;
       for (const u of v.members) {
@@ -346,7 +371,11 @@ export const politics = {
       }
     }
     if (heir) {
-      if (heir.village !== k.capital && cap && cap.alive) this._moveMember(heir, cap);
+      // (round 41) the heir comes to the capital from within reach of it
+      // (World Map: MOVE_OWN tiles, as every other move inside a realm);
+      // an heir farther off rules from their own town (an 85-tile move on
+      // Vast)
+      if (heir.village !== k.capital && cap && cap.alive && (!this._moveReach || this._moveReach(this.villages[heir.village], cap, k.id))) this._moveMember(heir, cap);
       this.crown(k, heir);
       this._note(abdicated ? `${deadName} abdicates; ${heir.name} rules ${this._kn(k)}` : `${deadName} dies; ${heir.name} rules ${this._kn(k)}`, 'info', { x: heir.x, z: heir.z }, 'succ' + k.id, 20);
       // a contested succession can split a large realm
@@ -757,6 +786,7 @@ export const politics = {
           let p = 0.02 + att.aggression * 0.045 + (ambitious ? 0.025 : 0) + (hungry ? 0.02 + crowd * 0.025 : 0);
           if (def.seeded) p *= (youngReal ? 0.85 : 1) * (def.villages.length <= 1 ? 0.85 : 1);
           else if (def.villages.length <= 1) p *= LONE_WAR;
+          else if (def.villages.length === 2) p *= TWO_WAR;
           p *= Math.pow(wl, 1.7) * (g.age?.mods?.warlike ?? 1);
           if (this._rulerTrait(att, 'cruel', 'valiant')) p *= 1.6;
           if (this._rulerTrait(att, 'gentle', 'silver-tongued', 'silvertongued')) p *= 0.55;
@@ -837,8 +867,11 @@ export const politics = {
   // on top), never less often than one in eight years.
   // (round 27: one in 1.5 years per forty realms; 34 wars a century in the
   // 100s on Medium, against 25 in round 24)
+  // (round 41) counted to WAR_REALMS realms at most: with the small realms
+  // holding on, 23-26 stood at Year 600 and wars rose to 26-35 a century;
+  // a world of more realms has no more wars than one of twenty
   _warGap(nAlive) {
-    return (YEAR * 1.5) / Math.max(0.125, nAlive * 0.025);
+    return (YEAR * 1.5) / Math.max(0.125, Math.min(nAlive, WAR_REALMS) * 0.025);
   },
 
   declareWar(a, b, reason = 'border', silent = false) {
@@ -1219,8 +1252,17 @@ export const politics = {
     // the last town of a one-town realm: its people hold the walls more often
     // than not, and the crown buys a long peace (round 35: most fallen realms
     // were small crowns finished off in their forties)
-    if (K !== old && old.villages.length <= 1 && rw?.reason !== 'god' && !K.player?.name && this.rng.chance(LAST_HOLD * Math.pow(LAST_HOLD_FADE, old.holdouts || 0))) {
-      old.holdouts = (old.holdouts || 0) + 1;
+    // (round 41) ...and the last town of any realm holds against a crown
+    // that has ended another within ANNEX_YEARS: it takes tribute instead
+    const last = K !== old && old.villages.length <= 1 && rw?.reason !== 'god' && !K.player?.name;
+    const sated = last && now0 - (K.annexT ?? -1e9) < YEAR * ANNEX_YEARS;
+    // (a stand made HOLD_MEMORY years ago no longer wears the town down)
+    if (last && old.holdouts && now0 - (old.holdT ?? -1e9) > YEAR * HOLD_MEMORY) old.holdouts = 0;
+    if (last && (sated || this.rng.chance(LAST_HOLD * Math.pow(LAST_HOLD_FADE, old.holdouts || 0)))) {
+      if (!sated) {
+        old.holdouts = (old.holdouts || 0) + 1;
+        old.holdT = now0;
+      }
       const inv = old.inventory || {};
       const gold = Math.floor((inv.gold || 0) * 0.5),
         food = Math.floor((inv.food || 0) * 0.3);
@@ -1232,11 +1274,15 @@ export const politics = {
       }
       const r = this.rel(K.id, old.id);
       r.grievance = Math.min(80, r.grievance + 10);
-      this._note(`🛡 ${v.name} holds out; ${this._kn(old)} buys peace from ${this._kn(K)}`, 'war', { x: v.cx, z: v.cz });
+      this._note(sated ? `🛡 ${v.name} holds out; ${this._kn(old)} pays tribute to ${this._kn(K)}` : `🛡 ${v.name} holds out; ${this._kn(old)} buys peace from ${this._kn(K)}`, 'war', { x: v.cx, z: v.cz });
       if (!this.makePeace(K.id, old.id, true)) this._disbandArmy(a);
       r.truceUntil = Math.max(r.truceUntil || 0, now0 + YEAR * (SMALL_TRUCE + this.rng.next() * SMALL_TRUCE_MORE));
       return;
     }
+    // (round 41) a small realm (two towns or fewer) losing a town: the
+    // victor is sated and makes peace (makePeace: a long truce for the
+    // beaten), so a small crown is not taken whole in one war
+    const small = K !== old && old.villages.length === 2 && rw?.reason !== 'god' && !K.player?.name;
     const raze = K.culture !== old.culture && K.aggression > 0.7 && this.rng.chance(0.35) && v.id !== old.capital && !this._keyCity?.(v);
     const r = this.rel(K.id, old.id);
     (r.lost || (r.lost = {}))[old.id] = (r.lost[old.id] || 0) + 1;
@@ -1249,6 +1295,9 @@ export const politics = {
       for (const u of [...v.members]) if (u.job !== 'soldier') this._makeRefugee(u, old);
     } else {
       this._transferVillage(v, K.id, 'conquest');
+      // (round 41) a crown ended by conquest: the victor takes no other
+      // realm's last town for ANNEX_YEARS
+      if (K !== old && !old.alive) K.annexT = this.game.time.total;
       // garrison
       let n = 0;
       for (const u of [...a.units]) {
@@ -1258,6 +1307,10 @@ export const politics = {
         this._moveMember(u, v);
         n++;
       }
+    }
+    if (small && old.alive && this.atWar(K.id, old.id)) {
+      this.makePeace(K.id, old.id);
+      return;
     }
     a.state = 'march';
     a.t = this.game.time.total;

@@ -714,7 +714,15 @@ export const tech = {
         const ts = tsp;
         const lead = k === leader;
         // an overdue era no realm has entered: no follower's delay (no hold)
-        const open = release && next === nextE;
+        // (round 41) From the Industrial era on, only until a realm is in
+        // (checked for each realm: those after the first one's entry in the
+        // same tick used to come in with it), and the followers keep their
+        // own years: an overdue era lifts their holds, so whichever realm is
+        // ready first goes in, but no longer hurries them all toward the
+        // era's year at once (first realm and median both at Year 256.4, 15
+        // realms by 275.6, when the leader came in 31 years late)
+        const open = release && next === nextE && !(next >= 4 && this._eraFirstY?.[next] != null);
+        const late4 = open && next >= 4;
         // (round 35) from the Industrial era on, a slow realm's own year lies
         // further out and a quick one's nearer (the follower's delay times
         // its late floor against the usual, 0.7-1.8), and what is left of its
@@ -722,8 +730,8 @@ export const tech = {
         // (round 37) ...the slowest quarter by rank trail past the century
         // mark, counted from the first realm's entry when that came late
         const lateY = this._lateYears(k, lore);
-        let delay = lead || open ? 0 : FOLLOW_YEARS * followShare(k.id, next) * (next >= 4 ? Math.max(0.7, Math.min(1.8, lateY / LATE_YEARS)) : 1);
-        if (!(lead || open) && next >= 4) {
+        let delay = lead || (open && !late4) ? 0 : FOLLOW_YEARS * followShare(k.id, next) * (next >= 4 ? Math.max(0.7, Math.min(1.8, lateY / LATE_YEARS)) : 1);
+        if (!(lead || (open && !late4)) && next >= 4) {
           const q = this._lateRank(k, next, lore, ranks);
           if (q > LATE_TAIL) {
             const lo = Math.ceil((ERA_YEAR[next] + 1) / 100) * 100 - ERA_YEAR[next] - 15,
@@ -756,7 +764,7 @@ export const tech = {
         }
         // the art that would carry the realm into the era waits for its year
         // (a strong court still came in 9-18 years early at the floor pace)
-        if (left > 0) k.eraHold = target;
+        if (left > 0 && !late4) k.eraHold = target;
       } else k.pace = 1;
       // knowledge a second, before the modern momentum (the tech panel, the
       // pacing census and a satellite's year of research read it)
