@@ -444,6 +444,15 @@ export class Atmosphere {
       const key = M.keyIsMoon ? 0 : lum(M.keyColor) * M.keyIntensity * Math.max(0, M.sunDir.y);
       env.light = (key + lum(M.hemiSky) * M.hemiIntensity) * M.exposure;
       env.lamps = 1 - smoothstep(0.4, 0.7, env.light);
+      // (round 41) How many of the windows the night lights may light now
+      // (1 = all of them): in a storm or under heavy cloud by day the
+      // lamps come on, but only about a quarter of the windows, as the sun
+      // still lights the rooms behind the rest (a noon storm lit nearly
+      // every window and read as a rainy night). The share returns to the
+      // night's as the sun's own daylight goes, so a clear dusk, the
+      // Twilight age's included, lights them all.
+      const wx = Math.min(1, Math.max(mix.storm, mix.overcast * 0.85, mix.fog * 0.6));
+      env.winShare = 1 - wx * smoothstep(0.35, 0.85, M.daylight);
     }
     env.night = M.night;
     env.golden = M.golden;

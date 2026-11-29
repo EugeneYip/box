@@ -443,7 +443,7 @@ export class BuildingRenderer {
     this.group = new THREE.Group();
     this.group.name = 'civ-buildings';
     game.scene.add(this.group);
-    this.uniforms = { uTime: { value: 0 }, uNight: { value: 0 }, uLamp: { value: 0 }, uSnow: { value: 0 }, uWind: { value: 0.35 }, uEmblems: { value: emblemAtlas() } };
+    this.uniforms = { uTime: { value: 0 }, uNight: { value: 0 }, uLamp: { value: 0 }, uWin: { value: 1 }, uSnow: { value: 0 }, uWind: { value: 0.35 }, uEmblems: { value: emblemAtlas() } };
     this.mat = createBuildingMaterial(this.uniforms); // far-zoom proxies
     this.propMat = withCutaway(createPropMaterial());
     this.arche = new Map();
@@ -2262,6 +2262,11 @@ export class BuildingRenderer {
     const lamp = Math.max(night, env.lamps ?? 0);
     const ul = this.uniforms.uLamp;
     ul.value += (lamp - ul.value) * Math.min(1, dt * 3 + (this._first && Math.abs(lamp - ul.value) <= 0.25 ? 0 : 1));
+    // (round 41) how many of the night's lit windows a dark day lights
+    // (env.winShare: about a quarter of them in a storm at noon)
+    const uw = this.uniforms.uWin,
+      win = env.winShare ?? 1;
+    uw.value += (win - uw.value) * Math.min(1, dt * 3 + (this._first && Math.abs(win - uw.value) <= 0.25 ? 0 : 1));
     this._first = true;
     this.uniforms.uWind.value = env.wind?.strength ?? 0.35;
     // roofs whiten through the winter (and in a snowfall), as the fields do

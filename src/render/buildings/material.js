@@ -27,6 +27,7 @@ export function createBuildingMaterial(uniforms, { clip = false, inst = null } =
     sh.uniforms.uTime = uniforms.uTime;
     sh.uniforms.uNight = uniforms.uNight;
     sh.uniforms.uLamp = uniforms.uLamp || uniforms.uNight;
+    sh.uniforms.uWin = uniforms.uWin || { value: 1 };
     sh.uniforms.uSnow = uniforms.uSnow || { value: 0 };
     if (inst) sh.uniforms.uBInst = inst;
     sh.vertexShader = sh.vertexShader
@@ -84,6 +85,7 @@ vPlane = mix(position.z, position.x, vPAx);`,
 uniform float uTime;
 uniform float uNight;
 uniform float uLamp;
+uniform float uWin;
 uniform float uSnow;
 varying float vTint;
 varying float vGlow;
@@ -212,7 +214,11 @@ if (vRoof.x > 0.5) {
     // the windows, 20-36% on the upper floors, and the lamplight of a tall
     // block in an unpowered town no more than 40%, not a cottage's 80%)
     float share = mix(0.26, 0.46, fract(vState.z * 13.7)) * mix(1.0, 0.78, smoothstep(1.4, 3.0, vLocal.y));
-    float lit = step(1.0 - mix(mix(0.8, 0.4, smoothstep(1.3, 2.6, vLocal.y)), share, powered), wr);
+    // (round 41) a dark day (uWin under 1: a storm at noon) lights about a
+    // quarter of the windows, never the night's whole town
+    share = mix(mix(0.8, 0.4, smoothstep(1.3, 2.6, vLocal.y)), share, powered);
+    share = min(share * mix(0.6, 1.0, uWin), mix(0.3, 1.0, uWin));
+    float lit = step(1.0 - share, wr);
     float fy = fract(vLocal.y * 3.0);
     float fa = fract((vLocal.x + vLocal.z) * 4.0 + 0.5);
     float pane = smoothstep(0.06, 0.16, fy) * smoothstep(0.94, 0.82, fy) * mix(1.0, smoothstep(0.08, 0.18, fa) * smoothstep(0.92, 0.82, fa), powered);
@@ -228,7 +234,7 @@ if (vRoof.x > 0.5) {
     totalEmissiveRadiance += vec3(1.0, 0.12, 0.06) * (0.25 + (0.6 + night * 5.0) * blink);
   } else if (vGlow < 3.5) {
     // screens behind the glass: cool blue-white, each window its own
-    float lit = step(0.62, wr);
+    float lit = step(1.0 - 0.38 * mix(0.6, 1.0, uWin), wr);
     float sc = 0.8 + 0.2 * sin(uTime * 1.3 + wid * 2.1);
     totalEmissiveRadiance += vec3(0.5, 0.78, 1.0) * night * (1.3 * sc + 0.08) * lit;
   } else if (vGlow < 4.5) {
