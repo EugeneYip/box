@@ -147,6 +147,13 @@ export class Feed {
     this.el.prepend(card);
     this.items.unshift(item);
     const cap = maxVisible();
+    // (round 39) cards on their way out are dropped at once when they pile
+    // up: in a long fast-forward their timers wait for it to end, and a
+    // Year 0-600 run left about 3,500 cards in the page
+    if (this.items.length > cap * 4 + 8) {
+      for (const it of this.items) if (it.leaving) it.el.remove();
+      this.items = this.items.filter((it) => !it.leaving);
+    }
     while (this.items.filter((it) => !it.leaving).length > cap) {
       const old = [...this.items].reverse().find((it) => !it.leaving);
       this.remove(old);

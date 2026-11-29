@@ -2060,7 +2060,7 @@ export const modern = {
             if (!w.inBounds(x, y)) continue;
             const px = x + 0.5,
               pz = y + 0.5;
-            if ((Math.abs(dx) <= 3 && Math.abs(dz) <= 3) || Math.hypot(px - h.doorX, pz - h.doorZ) < 4.5 || Math.hypot(px - fx, pz - fz) < 4.5) B[y * W + x] = 255;
+            if ((Math.abs(dx) <= 3 && Math.abs(dz) <= 3) || (px - h.doorX) ** 2 + (pz - h.doorZ) ** 2 < 20.25 || (px - fx) ** 2 + (pz - fz) ** 2 < 20.25) B[y * W + x] = 255;
           }
       }
     };
@@ -2077,12 +2077,15 @@ export const modern = {
           x1 = Math.min(W - 1, Math.ceil(v.cx + R + 2)),
           y0 = Math.max(0, Math.floor(v.cz - R - 2)),
           y1 = Math.min(H - 1, Math.ceil(v.cz + R + 2));
+        // (round 39: squared distances, no hypot per tile)
+        const R2 = R * R,
+          RO2 = (R + 2) * (R + 2);
         for (let y = y0; y <= y1; y++)
           for (let x = x0; x <= x1; x++) {
-            const d = Math.hypot(x + 0.5 - v.cx, y + 0.5 - v.cz);
+            const d2 = (x + 0.5 - v.cx) ** 2 + (y + 0.5 - v.cz) ** 2;
             const i = y * W + x;
-            if (d < R) B[i] = B[i] >= 254 ? B[i] : 253;
-            else if (d < R + 2 && B[i] === 0) B[i] = 3;
+            if (d2 < R2) B[i] = B[i] >= 254 ? B[i] : 253;
+            else if (d2 < RO2 && B[i] === 0) B[i] = 3;
           }
         // (round 29: its squares are closed outright too)
         markHall(v);
@@ -2092,14 +2095,17 @@ export const modern = {
         x1 = Math.min(W - 1, Math.ceil(v.cx + R + 2)),
         y0 = Math.max(0, Math.floor(v.cz - R - 2)),
         y1 = Math.min(H - 1, Math.ceil(v.cz + R + 2));
+      const rc2 = rc * rc,
+        R2 = R * R,
+        RO2 = (R + 2) * (R + 2);
       for (let y = y0; y <= y1; y++)
         for (let x = x0; x <= x1; x++) {
-          const d = Math.hypot(x + 0.5 - v.cx, y + 0.5 - v.cz);
+          const d2 = (x + 0.5 - v.cx) ** 2 + (y + 0.5 - v.cz) ** 2;
           const i = y * W + x;
           if (B[i] === 253) continue;
-          if (d < rc) B[i] = B[i] === 3 ? 2 : Math.max(B[i], 2);
-          else if (d < R) B[i] = B[i] === 3 ? 1 : Math.max(B[i], 1);
-          else if (d < R + 2 && B[i] === 0) B[i] = 3;
+          if (d2 < rc2) B[i] = B[i] === 3 ? 2 : Math.max(B[i], 2);
+          else if (d2 < R2) B[i] = B[i] === 3 ? 1 : Math.max(B[i], 1);
+          else if (d2 < RO2 && B[i] === 0) B[i] = 3;
         }
       markHall(v);
     }
