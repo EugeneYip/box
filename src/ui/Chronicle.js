@@ -23,7 +23,9 @@ export const FILTERS = [
   { id: 'disaster', name: 'Disasters' },
   { id: 'realm', name: 'Realms' },
   // (round 39) "Towns", not "Settlements": the seventh chip was cut mid-word
-  { id: 'settle', name: 'Towns' },
+  // (round 41) "Villages", the word the top bar's tip and the Favorites
+  // group use for every village, town and city
+  { id: 'settle', name: 'Villages' },
   { id: 'age', name: 'Ages' },
   // (round 29) "Other" held 64 of 73 entries: technology, trade and daily
   // life have filters of their own
@@ -99,6 +101,10 @@ export function classify(n) {
     text = text.slice(lead[0].length);
   }
   text = text.replace(EMOJI, '').replace(/\s{2,}/g, ' ').trim();
+  // (round 41) one-sentence headlines end without a full stop, as nearly
+  // all of them do ("Elderley raises a town hall." stood beside "Stormstad
+  // grows into a town"); a message of several sentences keeps its own
+  if (/[^.]\.$/.test(text) && !/[.!?]\s/.test(text.slice(0, -1))) text = text.slice(0, -1);
   const t = text.toLowerCase();
   let cat = null;
   for (const [re, c, ic] of RULES) {

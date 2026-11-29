@@ -387,3 +387,19 @@
     height: 100vh;
   }
 }
+
+/* ---- (round 41) Favorites: a village with no food left says "Starving",
+   in red */
+.ws-favs__row.is-starve .ws-favs__doing {
+  color: #ff7a6e;
+  font-weight: 650;
+}
+
+/* ---- (round 41) the Overview's realm names come in once the camera has
+   come to rest after the flight out (they jumped about while it settled) */
+.ws-ovlabels {
+  transition: opacity 0.25s ease;
+}
+.ws-ovlabels.is-settling {
+  opacity: 0;
+}

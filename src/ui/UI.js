@@ -710,6 +710,28 @@ export class UI {
       }
       return;
     }
+    // (round 41) the names come in once the camera has come to rest after
+    // the flight out to the Overview, and while it stays still each keeps
+    // its place (SOUTH KOREA's name moved while the camera stood still)
+    const camNow = this.game.cameraRig.camera;
+    const sig = (this._ovSig ||= new Float64Array(7));
+    const cp = camNow.position,
+      cq = camNow.quaternion;
+    const cur = [cp.x, cp.y, cp.z, cq.x, cq.y, cq.z, cq.w];
+    let moved = !this._ovLabOn;
+    for (let i = 0; i < 7; i++) if (Math.abs(cur[i] - sig[i]) > (i < 3 ? 0.02 : 1e-4)) moved = true;
+    if (moved) {
+      sig.set(cur);
+      this._ovStillT = performance.now();
+    }
+    const tNow = performance.now();
+    if (!this._ovLabOn) {
+      this.ovLabels.classList.add('is-settling');
+      this._ovOnT = tNow;
+    }
+    this._ovStill = tNow - (this._ovStillT || 0) > 350;
+    // (shown at the latest 1.6 s in, should the camera never quite rest)
+    if ((this._ovStill || tNow - this._ovOnT > 1600) && this.ovLabels.classList.contains('is-settling')) this.ovLabels.classList.remove('is-settling');
     this._ovLabOn = true;
     const g = this.game;
     const L = g.buildings?.labels;
@@ -738,6 +760,7 @@ export class UI {
         e.dataset.n = name;
         e.lastChild.textContent = name;
         e._w = 0; // measure again
+        e._hit = null;
       }
       e.style.setProperty('--k', hexCss(k.color));
       v.set(at.x, Math.max(0, g.world.heightAt(at.x, at.z)) + 2, at.z).project(cam);
@@ -802,6 +825,7 @@ export class UI {
       }
     }
     items.sort((a, b) => b.prio - a.prio);
+    for (const it of items) it.hit = null;
     const placed = [];
     const M = 6,
       GAP = 3;
@@ -890,9 +914,30 @@ export class UI {
     // spot while the centred one is free (else 1), 1 for the smaller size, 5
     // for covering another realm's centre;
     // past 7 the name goes out with a leader line instead
+    // (round 41) with the camera still, a name keeps the place it holds,
+    // to the pixel, while that place stays free and its realm's centre (as
+    // the realm grows) stays within 20 px of where it was when the name was
+    // placed; only then does it look for another
+    const leaders = [];
+    if (this._ovStill)
+      for (const it of items) {
+        const e = it.e,
+          p = e._hit;
+        if (!p || !e._mode || Math.hypot(it.sx - p.ax, it.sy - p.ay) > 20) continue;
+        const x = p.x,
+          y = p.y;
+        const l = x - p.w / 2,
+          t = y - p.h / 2,
+          r = x + p.w / 2,
+          b = y + p.h / 2;
+        if (!free(l, t, r, b) || (e._mode !== 'pin' && coversOther(it, l, t, r, b))) continue;
+        put(it, { x, y, w: p.w, h: p.h, sc: p.sc, i: p.i, cost: p.cost }, e._mode);
+        it.held = p;
+        if (e._mode === 'far') leaders.push([it.sx, it.sy, Math.min(r, Math.max(l, it.sx)), Math.min(b, Math.max(t, it.sy))]);
+      }
     for (const it of items) {
       const e = it.e;
-      it.hit = null;
+      if (it.hit) continue;
       let best = null;
       // the spot held last frame is tried first and kept while it scores
       // about as well as it did
@@ -956,7 +1001,6 @@ export class UI {
     // (round 39) ...nor with its leader line through another name or across
     // another leader: on the Vast World Map SOUTH KOREA hung under ROC, its
     // leader running down past ROC's plate, and it read as Taiwan's
-    const leaders = [];
     const cross = (ax, ay, bx, by, cx, cy, dx, dy) => {
       const d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax),
         d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax),
@@ -1045,8 +1089,11 @@ export class UI {
         e.hidden = true;
         e._spot = null;
         e._mode = null;
+        e._hit = null;
         continue;
       }
+      // (the realm's centre where the name was placed, kept while it holds)
+      e._hit = { x: hit.x, y: hit.y, w: hit.w, h: hit.h, sc: hit.sc, i: hit.i, cost: hit.cost ?? 0, ax: it.held ? it.held.ax : it.sx, ay: it.held ? it.held.ay : it.sy };
       const pin = it.mode === 'pin';
       if (e.classList.contains('is-pin') !== pin) e.classList.toggle('is-pin', pin);
       e._spot = hit.i;
