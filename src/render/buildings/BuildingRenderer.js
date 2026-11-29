@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { craneGeometry } from './archetypes.js';
 import { buildArchetype, foundation, scaffold, ruin, wallPost, wallArm, lampPost, streetLamp, bastionGeometry, frameFor, materialPile, proxyGeometry, PAL, WALL_H } from './archetypes.js';
 import { Labels } from './labels.js';
-import { createBuildingMaterial, createPropMaterial, withCutaway, INST_TEXELS, CUT_SHARE } from './material.js';
+import { createBuildingMaterial, createBuildingDepthMaterial, createCutawayDepthMaterial, createPropMaterial, withCutaway, INST_TEXELS, CUT_SHARE } from './material.js';
 import { CAM_CUT } from '../../core/CameraRig.js';
 import { emblemAtlas, EMBLEM_IDS, FIELD_IDS } from './emblems.js';
 import { bannerGeometry, bannerMaterial, bladesGeometry, turbineBladesGeometry, boatGeometry, FENCE, scarecrowGeometry, glowTexture, PuffSystem } from './props.js';
@@ -158,6 +158,8 @@ class DetailBatch {
     this.parent = parent;
     this.inst = { value: null };
     this.material = createBuildingMaterial(uniforms, { clip, inst: this.inst });
+    // (round 39) the cutaway reaches the shadow pass (material.js)
+    this.depthMaterial = createBuildingDepthMaterial(this.inst);
     this.shadow = shadow;
     this.name = name;
     this.geoIds = new Map(); // archetype key -> geometry id
@@ -196,6 +198,7 @@ class DetailBatch {
       m.name = 'buildings:' + this.name;
       m.castShadow = this.shadow;
       m.receiveShadow = true;
+      m.customDepthMaterial = this.depthMaterial;
       m.frustumCulled = false; // three culls each instance itself
       m.perObjectFrustumCulled = true;
       m.sortObjects = false;
@@ -311,9 +314,10 @@ class DetailBatch {
 // rewritten in order between begin() and end(). Before, every style of every
 // prop was its own instanced draw.
 class PropBatch {
-  constructor(parent, material, { shadow = false, name = 'props', vertexColors = false } = {}) {
+  constructor(parent, material, { shadow = false, name = 'props', vertexColors = false, depthMaterial = null } = {}) {
     this.parent = parent;
     this.material = material;
+    this.depthMaterial = depthMaterial;
     this.shadow = shadow;
     this.name = name;
     this.vertexColors = vertexColors;
@@ -349,6 +353,7 @@ class PropBatch {
       m.name = 'buildings:' + this.name;
       m.castShadow = this.shadow;
       m.receiveShadow = true;
+      if (this.depthMaterial) m.customDepthMaterial = this.depthMaterial;
       m.frustumCulled = false; // three culls each instance itself
       m.perObjectFrustumCulled = true;
       m.sortObjects = false;
@@ -613,12 +618,15 @@ export class BuildingRenderer {
     scene.add(this.decals);
     // fences
     // (posts and rails of every style: one batched draw and one shadow draw)
-    this.fenceBatch = new PropBatch(this.group, withCutaway(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 })), { shadow: true, name: 'fences' });
+    // (round 39: a cut plot's fences and staffs cast no shadow either)
+    this.cutDepth = createCutawayDepthMaterial();
+    this.fenceBatch = new PropBatch(this.group, withCutaway(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 })), { shadow: true, name: 'fences', depthMaterial: this.cutDepth });
     this.postGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
     this.railGeo = new THREE.BoxGeometry(1, 1, 1);
     // tall staffs for capital standards and army standard-bearers
     this.staffGeo = new THREE.CylinderGeometry(0.03, 0.04, 1, 6).translate(0, 0.5, 0);
     this.staffMesh = this._inst(this.staffGeo, withCutaway(new THREE.MeshStandardMaterial({ color: 0x5a3c24, roughness: 0.8 })), 16, true, 'staffs');
+    this.staffMesh.customDepthMaterial = this.cutDepth;
     this.staffMap = new Map([['s', this.staffMesh]]);
     for (const st of ['vale', 'frost', 'mire']) this.scareGeo.set(st, scarecrowGeometry(st));
     // selection ring
@@ -654,6 +662,7 @@ export class BuildingRenderer {
     nm.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     nm.castShadow = m.userData.shadow;
     nm.receiveShadow = true;
+    if (m.customDepthMaterial) nm.customDepthMaterial = m.customDepthMaterial;
     nm.frustumCulled = false;
     nm.userData = m.userData;
     nm.name = m.name;
@@ -1462,6 +1471,21 @@ export class BuildingRenderer {
     this._cutNow = prev;
     for (const d of this.details) d.flush();
     this._cutOutline(now);
+    // (round 39) a building cut past half way casts no shadow (its depth
+    // material discards it, material.js), but buildings are drawn into the
+    // cached static shadow map (ShadowCache), so when that set changes the
+    // map is drawn again: a cut building left its whole shadow on its empty
+    // plot and the square beyond
+    const ids = this._cutIds || (this._cutIds = []);
+    ids.length = 0;
+    for (const [rec, a] of now) if (a > 0.5 && rec.b) ids.push(rec.b.id);
+    ids.sort();
+    const sig = ids.join(',');
+    if (sig !== (this._cutSig || '')) {
+      this._cutSig = sig;
+      const sc = this.game.atmosphere?.shadowCache;
+      if (sc) sc.valid = false;
+    }
   }
   _cutRec(rec, a) {
     const L = rec.inst;
@@ -1487,7 +1511,7 @@ export class BuildingRenderer {
       segs.push([x0, z0, x1, z0, k], [x1, z0, x1, z1, k], [x1, z1, x0, z1, k], [x0, z1, x0, z0, k]);
     }
     let nv = 0;
-    for (const s of segs) nv += 2 * Math.max(1, Math.ceil(Math.hypot(s[2] - s[0], s[3] - s[1]) / 0.25));
+    for (const s of segs) nv += 2 * Math.max(1, Math.round(Math.hypot(s[2] - s[0], s[3] - s[1]) / 0.25));
     if (!nv) {
       if (L) L.visible = false;
       return;
@@ -1511,25 +1535,30 @@ export class BuildingRenderer {
     }
     const P = L.geometry.attributes.position.array,
       C = L.geometry.attributes.color.array;
-    // a pale warm line, dimmer at night
+    // (round 39) a faint dashed line of muted sand, dimmer at night: the
+    // solid pale line read as a bright white pitch marking, and two cut
+    // plots side by side as a football pitch
     const lum = 1 - 0.75 * this.uniforms.uNight.value;
     let v = 0;
     const put = (x, z, al) => {
       P[v * 3] = x;
       P[v * 3 + 1] = world.surfaceAt(x, z) + 0.03;
       P[v * 3 + 2] = z;
-      C[v * 4] = 0.98 * lum;
-      C[v * 4 + 1] = 0.9 * lum;
-      C[v * 4 + 2] = 0.72 * lum;
+      C[v * 4] = 0.74 * lum;
+      C[v * 4 + 1] = 0.66 * lum;
+      C[v * 4 + 2] = 0.5 * lum;
       C[v * 4 + 3] = al;
       v++;
     };
     for (const [ax, az, bx, bz, k] of segs) {
-      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.25));
-      const al = 0.4 * k;
+      // dashes of about 0.14 with gaps of 0.11 (a whole number per side)
+      const n = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 0.25));
+      const al = 0.2 * k;
       for (let i = 0; i < n; i++) {
-        put(ax + ((bx - ax) * i) / n, az + ((bz - az) * i) / n, al);
-        put(ax + ((bx - ax) * (i + 1)) / n, az + ((bz - az) * (i + 1)) / n, al);
+        const t0 = (i + 0.22) / n,
+          t1 = (i + 0.78) / n;
+        put(ax + (bx - ax) * t0, az + (bz - az) * t0, al);
+        put(ax + (bx - ax) * t1, az + (bz - az) * t1, al);
       }
     }
     L.geometry.setDrawRange(0, v);

@@ -238,6 +238,97 @@ if (vRoof.x > 0.5) {
   return mat;
 }
 
+// (round 39) The shadow-pass twin of the building material on a batch: the
+// close-zoom cutaway reaches the shadow map too, so a cut building leaves no
+// shadow of itself on its empty plot (its depth was drawn whole into the
+// light's map). The cut is the instance's share (texel 2), sharpened as in
+// the colour pass; a building past half way out casts nothing. The renderer
+// redraws the cached static shadow map when that set changes
+// (BuildingRenderer._applyCut).
+export function createBuildingDepthMaterial(inst) {
+  const mat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uBInst = inst;
+    sh.vertexShader = sh.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+${CUT_SHARE}
+#ifdef USE_BATCHING
+uniform highp sampler2D uBInst;
+#endif
+varying float vCut;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+#ifdef USE_BATCHING
+{
+  int wsSize = textureSize(uBInst, 0).x;
+  int wsJ = int(getIndirectIndex(gl_DrawID)) * ${INST_TEXELS} + 2;
+  vCut = cutShare(texelFetch(uBInst, ivec2(wsJ % wsSize, wsJ / wsSize), 0).x);
+}
+#else
+vCut = 0.0;
+#endif`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vCut;')
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (vCut > 0.5) discard;');
+  };
+  mat.customProgramCacheKey = () => 'wsBuildingDepth';
+  return mat;
+}
+
+// (round 39) The shadow-pass twin of withCutaway, for the fences and staffs
+// that cast shadows: inside a cut plot (uCutBox) past half way out they cast
+// none, so no fence or flagpole shadow is left on a cleared plot.
+export function createCutawayDepthMaterial() {
+  const mat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uCut = CAM_CUT.uCut;
+    sh.uniforms.uCutBox = CAM_CUT.uCutBox;
+    sh.uniforms.uCutA = CAM_CUT.uCutA;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWsW;')
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+{
+  vec4 wsWp = vec4(transformed, 1.0);
+#ifdef USE_BATCHING
+  wsWp = batchingMatrix * wsWp;
+#endif
+#ifdef USE_INSTANCING
+  wsWp = instanceMatrix * wsWp;
+#endif
+  vWsW = (modelMatrix * wsWp).xyz;
+}`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uCut;
+uniform vec4 uCutBox[${CUT_N}];
+uniform float uCutA[${CUT_N}];
+varying vec3 vWsW;`,
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+if (uCut > 0.001) {
+  for (int i = 0; i < ${CUT_N}; i++) {
+    vec4 bx = uCutBox[i];
+    if (uCutA[i] > 0.5 && vWsW.x > bx.x && vWsW.x < bx.z && vWsW.z > bx.y && vWsW.z < bx.w) discard;
+  }
+}`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'wsCutawayDepth';
+  return mat;
+}
+
 // Plain vertex-coloured material for props (fences, scarecrows, boats).
 export function createPropMaterial() {
   return new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 });
