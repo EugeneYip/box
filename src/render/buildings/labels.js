@@ -30,6 +30,9 @@ const RIBBON_OVER_TOWN_CAPS = 1.3;
 // stay near 12 px
 const RIBBON_CROWD = 6;
 const RIBBON_CAP_CROWD = 12;
+// (round 39) wall-clock milliseconds a frame may spend searching spots for
+// the realm names (the names still unplaced search again on a later frame)
+const LABEL_SEARCH_MS = 5;
 // (round 33) a town label's on-screen height is set by the screen's height,
 // but never by more than 1.35x its width (a portrait phone drew town names
 // with 15 px capitals, so the ribbons over them had to be 20 px)
@@ -1147,7 +1150,14 @@ export class Labels {
     ribOn.clear();
     // tests of the ground under the screen allowed this frame (see the realm
     // names' spot search)
+    // (round 39) ...and a few milliseconds of wall-clock time for the search:
+    // one mid-zoom frame spent 80 ms placing the names. Past the time a name
+    // already shown checks only the spot it held (a reserve of tests), so it
+    // stays put instead of blinking out; the rest search on a later frame.
     this._gBudget = 6000;
+    this._gKeep = 400;
+    this._gN = 0;
+    this._gDeadline = now + LABEL_SEARCH_MS;
     // (round 37) the town names that will be on screen, as plates: a ribbon
     // over one costs more, so it moves aside when it can (the United States'
     // ribbon covered Denver's name on the North America map at 60 tiles)
@@ -1365,12 +1375,23 @@ export class Labels {
         // (each test of the ground under a point of the screen counts toward
         // a budget for the frame; past it the names still unplaced wait for
         // the next search)
-        if (this._gBudget <= 0) tries.length = 0;
         const last = sp.userData.fade > 0.5 ? sp.userData.spot : null;
+        // (round 39) past the frame's time or tests, a name shown last frame
+        // tries only the spot it held (still tested against the names placed
+        // and the panels), from a small reserve of tests
+        let keepOnly = false,
+          starved = false;
+        if (this._gBudget <= 0 && tries.length) {
+          keepOnly = !!last && this._gKeep > 0 && tries.includes(last.q);
+          starved = !keepOnly;
+          tries.length = 0;
+          if (keepOnly) tries.push(last.q);
+        }
         const fK = sp.userData.flagX;
         const kid = c.kid;
         const owner = (x, y, gy) => {
-          this._gBudget--;
+          if (keepOnly) this._gKeep--;
+          else if (--this._gBudget > 0 && (++this._gN & 15) === 0 && performance.now() > this._gDeadline) this._gBudget = 0;
           return groundOwner(x, y, gy);
         };
         // (round 35) every spot is scored, lower is better, and the first
@@ -1470,20 +1491,21 @@ export class Labels {
               keepS = last.s + 1;
             }
           }
-          for (const a of anchors) {
-            // (round 31) the first try on the capital sits just above its
-            // houses (centred on its seat the ribbon hid the town at 68 tiles)
-            if (a.kind === 'seat' && townTop != null) {
-              const dy = townTop - 4 - ph2 / 2 - a.y;
-              if (dy < -2) spots.push([a, 0, dy, 'top']);
+          if (!keepOnly)
+            for (const a of anchors) {
+              // (round 31) the first try on the capital sits just above its
+              // houses (centred on its seat the ribbon hid the town at 68 tiles)
+              if (a.kind === 'seat' && townTop != null) {
+                const dy = townTop - 4 - ph2 / 2 - a.y;
+                if (dy < -2) spots.push([a, 0, dy, 'top']);
+              }
+              for (const [dx, dy] of offs) spots.push([a, dx, dy, 'c']);
+              for (const [bx, dy] of flags) if (!bx || a.kind !== 'land') spots.push([a, bx - fx, dy, 'flag']);
             }
-            for (const [dx, dy] of offs) spots.push([a, dx, dy, 'c']);
-            for (const [bx, dy] of flags) if (!bx || a.kind !== 'land') spots.push([a, bx - fx, dy, 'flag']);
-          }
           let kept = false;
           for (let si = 0; si < spots.length; si++) {
             const [a, dx, dy, mode] = spots[si];
-            if (this._gBudget <= 0) break;
+            if (keepOnly ? this._gKeep <= 0 : this._gBudget <= 0) break;
             const px = a.x + dx,
               py = a.y + dy;
             const pr = { l: px - pw2 / 2, r: px + pw2 / 2, t: py - ph2 / 2, b: py + ph2 / 2 };
@@ -1535,7 +1557,8 @@ export class Labels {
         if (!placed) {
           target = 0;
           sp.userData.spot = null;
-          if (!sp.userData.dropAt || now - sp.userData.dropAt >= 250) sp.userData.dropAt = now;
+          // (one left out only for want of time searches again next frame)
+          if (!starved && (!sp.userData.dropAt || now - sp.userData.dropAt >= 250)) sp.userData.dropAt = now;
         }
       } else if (target > 0) {
         // keep clear of the screen edges where the HUD lives
