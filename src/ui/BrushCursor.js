@@ -635,6 +635,90 @@ export class BrushCursor {
     return this._tgt;
   }
 
+  // (round 41) Arrows along a bus route [x, z, ...] (closed, in the order the
+  // bus drives it): about every three tiles, clear of the stops, one way
+  // where the bus runs a street one way and both ways where it runs it out
+  // and back (each such stretch gets one double arrow, not two)
+  _routeArrowsAt(pts, stops) {
+    const n = pts.length / 2;
+    const key = (x, z) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
+    const ek = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
+    const dirs = new Map();
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const ka = key(pts[i * 2], pts[i * 2 + 1]),
+        kb = key(pts[j * 2], pts[j * 2 + 1]);
+      if (ka === kb) continue;
+      const k = ek(ka, kb);
+      dirs.set(k, (dirs.get(k) || 0) | (ka < kb ? 1 : 2));
+    }
+    const out = [];
+    const STEP = 3;
+    let run = STEP * 0.5;
+    for (let i = 0; i < n && out.length < 18; i++) {
+      const j = (i + 1) % n;
+      const ax = pts[i * 2],
+        az = pts[i * 2 + 1],
+        bx = pts[j * 2],
+        bz = pts[j * 2 + 1];
+      const L = Math.hypot(bx - ax, bz - az);
+      if (L < 1e-3) continue;
+      run += L;
+      if (run < STEP) continue;
+      const x = (ax + bx) / 2,
+        z = (az + bz) / 2;
+      if (stops?.some((s) => Math.hypot(s.x - x, s.z - z) < 1.3)) continue;
+      if (out.some((o) => Math.hypot(o.x - x, o.z - z) < 1.8)) continue;
+      const both = dirs.get(ek(key(ax, az), key(bx, bz))) === 3;
+      out.push({ x, z, dx: (bx - ax) / L, dz: (bz - az) / L, both });
+      run = 0;
+    }
+    return out;
+  }
+  _routeArrowsDraw(pts, stops, lift, lk) {
+    const g = this.game;
+    if (this._arrowPts !== pts) {
+      this._arrowPts = pts;
+      this._arrowAt = this._routeArrowsAt(pts, stops);
+    }
+    const A = this._arrowAt;
+    this._arrowTex ||= [routeArrowTexture(false), routeArrowTexture(true)];
+    const cam = g.cameraRig.camera;
+    cam.updateMatrixWorld();
+    const v0 = (this._av0 ||= new THREE.Vector3()),
+      v1 = (this._av1 ||= new THREE.Vector3());
+    for (let k = 0; k < Math.max(A.length, this.routeArrows.length); k++) {
+      const a = A[k];
+      let sp = this.routeArrows[k];
+      if (!a) {
+        if (sp) sp.visible = false;
+        continue;
+      }
+      if (!sp) {
+        sp = this.routeArrows[k] = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, depthTest: false, fog: false, toneMapped: false }));
+        sp.renderOrder = 990;
+        sp.frustumCulled = false;
+        g.scene.add(sp);
+      }
+      const tex = this._arrowTex[a.both ? 1 : 0];
+      if (sp.material.map !== tex) {
+        sp.material.map = tex;
+        sp.material.needsUpdate = true;
+      }
+      const y = g.world.surfaceAt(a.x, a.z) + lift;
+      const ppx = this.pxAt(a.x, y, a.z);
+      // the way it points on the screen
+      v0.set(a.x, y, a.z).project(cam);
+      v1.set(a.x + a.dx * 0.6, y, a.z + a.dz * 0.6).project(cam);
+      sp.material.rotation = Math.atan2((v1.y - v0.y) * innerHeight, (v1.x - v0.x) * innerWidth);
+      sp.material.color.setScalar(Math.max(0.45, lk));
+      const hpx = 18;
+      sp.scale.set(hpx * ppx * (tex.userData.w / tex.userData.h), hpx * ppx, 1);
+      sp.position.set(a.x, y, a.z);
+      sp.visible = v0.z < 1;
+    }
+  }
+
   // (round 35) While a town bus is selected: its loop along the streets as a
   // dashed gold line running the way the bus goes, a ring at each stop and
   // each stop's name over it (the next stop's in gold), so the route reads on
@@ -752,90 +836,6 @@ export class BrushCursor {
       tag.material.opacity = tag.userData.fade;
       tag.visible = true;
       void cam;
-    }
-  }
-
-  // (round 41) Arrows along a bus route [x, z, ...] (closed, in the order the
-  // bus drives it): about every three tiles, clear of the stops, one way
-  // where the bus runs a street one way and both ways where it runs it out
-  // and back (each such stretch gets one double arrow, not two)
-  _routeArrowsAt(pts, stops) {
-    const n = pts.length / 2;
-    const key = (x, z) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
-    const ek = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
-    const dirs = new Map();
-    for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
-      const ka = key(pts[i * 2], pts[i * 2 + 1]),
-        kb = key(pts[j * 2], pts[j * 2 + 1]);
-      if (ka === kb) continue;
-      const k = ek(ka, kb);
-      dirs.set(k, (dirs.get(k) || 0) | (ka < kb ? 1 : 2));
-    }
-    const out = [];
-    const STEP = 3;
-    let run = STEP * 0.5;
-    for (let i = 0; i < n && out.length < 18; i++) {
-      const j = (i + 1) % n;
-      const ax = pts[i * 2],
-        az = pts[i * 2 + 1],
-        bx = pts[j * 2],
-        bz = pts[j * 2 + 1];
-      const L = Math.hypot(bx - ax, bz - az);
-      if (L < 1e-3) continue;
-      run += L;
-      if (run < STEP) continue;
-      const x = (ax + bx) / 2,
-        z = (az + bz) / 2;
-      if (stops?.some((s) => Math.hypot(s.x - x, s.z - z) < 1.3)) continue;
-      if (out.some((o) => Math.hypot(o.x - x, o.z - z) < 1.8)) continue;
-      const both = dirs.get(ek(key(ax, az), key(bx, bz))) === 3;
-      out.push({ x, z, dx: (bx - ax) / L, dz: (bz - az) / L, both });
-      run = 0;
-    }
-    return out;
-  }
-  _routeArrowsDraw(pts, stops, lift, lk) {
-    const g = this.game;
-    if (this._arrowPts !== pts) {
-      this._arrowPts = pts;
-      this._arrowAt = this._routeArrowsAt(pts, stops);
-    }
-    const A = this._arrowAt;
-    this._arrowTex ||= [routeArrowTexture(false), routeArrowTexture(true)];
-    const cam = g.cameraRig.camera;
-    cam.updateMatrixWorld();
-    const v0 = (this._av0 ||= new THREE.Vector3()),
-      v1 = (this._av1 ||= new THREE.Vector3());
-    for (let k = 0; k < Math.max(A.length, this.routeArrows.length); k++) {
-      const a = A[k];
-      let sp = this.routeArrows[k];
-      if (!a) {
-        if (sp) sp.visible = false;
-        continue;
-      }
-      if (!sp) {
-        sp = this.routeArrows[k] = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, depthTest: false, fog: false, toneMapped: false }));
-        sp.renderOrder = 990;
-        sp.frustumCulled = false;
-        g.scene.add(sp);
-      }
-      const tex = this._arrowTex[a.both ? 1 : 0];
-      if (sp.material.map !== tex) {
-        sp.material.map = tex;
-        sp.material.needsUpdate = true;
-      }
-      const y = g.world.surfaceAt(a.x, a.z) + lift;
-      const ppx = this.pxAt(a.x, y, a.z);
-      // the way it points on the screen
-      v0.set(a.x, y, a.z).project(cam);
-      v1.set(a.x + a.dx * 0.6, y, a.z + a.dz * 0.6).project(cam);
-      sp.material.rotation = Math.atan2((v1.y - v0.y) * innerHeight, (v1.x - v0.x) * innerWidth);
-      sp.material.color.setScalar(Math.max(0.45, lk));
-      const hpx = 18;
-      sp.scale.set(hpx * ppx * (tex.userData.w / tex.userData.h), hpx * ppx, 1);
-      sp.position.set(a.x, y, a.z);
-      sp.visible = v0.z < 1;
     }
   }
 
