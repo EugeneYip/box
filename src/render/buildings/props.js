@@ -220,8 +220,11 @@ export function boatGeometry(style) {
 export const FENCE = {
   vale: { post: [0.05, 0.3, 0.05], rails: [0.12, 0.23], rail: [0.035, 0.035], color: 0x8a6440, wall: false },
   mire: { post: [0.04, 0.34, 0.04], rails: [0.1, 0.2, 0.3], rail: [0.025, 0.025], color: 0xb89a5a, wall: false },
-  dune: { post: [0.12, 0.2, 0.12], rails: [], rail: [0.08, 0.16], color: 0xd9b37c, wall: true },
-  frost: { post: [0.13, 0.2, 0.13], rails: [], rail: [0.12, 0.17], color: 0x8a8d90, wall: true },
+  // (round 41) the dry and cold lands fence their fields with posts and
+  // rails too: their low adobe and stone walls read as thick grey and tan
+  // concrete beams with no posts, running down the slopes like ducts
+  dune: { post: [0.055, 0.27, 0.055], rails: [0.11, 0.21], rail: [0.034, 0.034], color: 0x9c7650, wall: false },
+  frost: { post: [0.06, 0.3, 0.06], rails: [0.12, 0.23], rail: [0.036, 0.036], color: 0x6e5844, wall: false },
 };
 
 export function scarecrowGeometry(style) {
