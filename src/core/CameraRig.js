@@ -53,6 +53,16 @@ const LIFT_MAX = 20 * DEG,
 // counted anything 0.2 above, so a gentle rise behind a town was a cliff).
 const WALL_RISE = 1.2,
   WALL_SLOPE = 0.35;
+// (round 39) Close in, terrain nearer than COVER_K of the way to the target
+// may cover no more than COVER_MAX of the lower frame or of the whole frame;
+// the lift may then take the pitch up to PITCH_MAX (past LIFT_MAX), the view
+// turns, and failing both the eye slides in toward the target (DOLLY_MIN of
+// the way at most) or, where that does not help, backs out (DOLLY_MAX)
+const COVER_K = 0.8,
+  COVER_MAX = 0.25,
+  DOLLY_MIN = 0.5,
+  DOLLY_MAX = 1.45,
+  STEEP_MAX = 0.5;
 // yaw turns tried past the cap, nearest first
 const SWING = [35, -35, 70, -70, 105, -105, 140, -140, 180].map((d) => d * DEG);
 
@@ -472,41 +482,67 @@ export class CameraRig {
     b.asp = this.camera.aspect || 1;
     return b;
   }
-  // (round 31) The share of the lower frame that terrain near the eye covers
-  // at pitch p. Rays through a 5 x 3 grid of points in the lower 60% of the
-  // picture are marched toward the plane at the target's height; a ray that
-  // meets the ground before 70% of its way there is covered by a foreground
-  // slope (a blurred hillside filled the right half of the frame at 5 tiles).
+  // (round 31) How much of the frame terrain near the eye covers at pitch p
+  // (a blurred hillside filled the right half of the frame at 5 tiles).
+  // (round 39) Rays through a 7 x 6 grid over the whole picture are marched
+  // from the eye; a ray is covered where it meets the ground before COVER_K
+  // of the way to the plane at the target's height, or of the way to the
+  // target's distance when it never comes down to that plane (terrain that
+  // near is out of focus, MiniatureDOF). Returns how far the covered shares
+  // of the lower half and of the whole frame stand over COVER_MAX (0 when
+  // within it). (Round 31 sampled the lower 60% only, 5 x 3 rays, at 70% of
+  // the way, and let 30% pass: views were 40-70% blurred cliff.) The share
+  // of rays meeting a cliff (slope over 1.2) within 1.3 times the target's
+  // distance is left in _cfSteep, for _swing.
   _coverFrac(p, v, ty) {
     const W = this.game.world;
     const B = this._basis(p, v, ty);
     const wMax = W.w - 1,
       hMax = W.h - 1;
-    let n = 0,
-      hit = 0;
-    for (let j = 0; j < 3; j++) {
-      const b = -0.15 - j * 0.3; // lower frame, NDC
-      for (let i = 0; i < 5; i++) {
-        const a = -0.8 + i * 0.4;
-        const dx = B.fx + B.rx * a * B.tanH * B.asp + B.ux * b * B.tanH,
+    const D = v.dist;
+    let nL = 0,
+      hL = 0,
+      n = 0,
+      hit = 0,
+      steep = 0;
+    for (let j = 0; j < 6; j++) {
+      const b = -0.86 + j * 0.344; // NDC, bottom to top
+      for (let i = 0; i < 7; i++) {
+        const a = -0.86 + i * 0.287;
+        let dx = B.fx + B.rx * a * B.tanH * B.asp + B.ux * b * B.tanH,
           dy = B.fy + B.uy * b * B.tanH,
           dz = B.fz + B.rz * a * B.tanH * B.asp + B.uz * b * B.tanH;
-        if (dy > -0.02) continue;
-        const L = (B.ey - ty) / -dy; // along the ray to the target's plane
-        n++;
-        for (let k = 1; k <= 8; k++) {
-          const t = (k / 8) * 0.7;
-          const x = B.ex + dx * L * t,
-            z = B.ez + dz * L * t;
+        const l = Math.hypot(dx, dy, dz);
+        dx /= l;
+        dy /= l;
+        dz /= l;
+        // how far along the ray its covered stretch reaches
+        const L = COVER_K * (dy < -0.02 ? Math.min((B.ey - ty) / -dy, D) : D);
+        let c = 0;
+        for (let k = 1; k <= 20; k++) {
+          const t = (k / 20) * 1.3 * D;
+          const x = B.ex + dx * t,
+            z = B.ez + dz * t;
           if (x < 0 || z < 0 || x > wMax || z > hMax) continue;
-          if (Math.max(0, W.heightAt(x, z)) + 0.05 > B.ey + dy * L * t) {
-            hit++;
+          if (Math.max(0, W.heightAt(x, z)) + 0.05 > B.ey + dy * t) {
+            if (t <= L) c = 1;
+            // (and whether the ground it meets round the target is a cliff)
+            const sx = W.heightAt(x + 0.5, z) - W.heightAt(x - 0.5, z),
+              sz = W.heightAt(x, z + 0.5) - W.heightAt(x, z - 0.5);
+            if (Math.hypot(sx, sz) > 1.2) steep++;
             break;
           }
         }
+        n++;
+        hit += c;
+        if (b < 0) {
+          nL++;
+          hL += c;
+        }
       }
     }
-    return n ? hit / n : 0;
+    this._cfSteep = steep / n;
+    return Math.max(0, hL / nL - COVER_MAX) + Math.max(0, hit / n - COVER_MAX);
   }
   // (round 33) The share of the upper frame that a wall beyond the target
   // fills at pitch p. Rays through a 5 x 4 grid of points in the upper half
@@ -564,25 +600,30 @@ export class CameraRig {
   // unmet; bad then says by how much (1 for a hidden target, plus the
   // shares over the limits).
   _liftAt(pitch, v, ty, near) {
-    const cap = Math.max(0, Math.min(LIFT_MAX, PITCH_MAX - pitch));
+    // (round 39) close in, past LIFT_MAX up to PITCH_MAX when terrain
+    // covers the frame
+    const cap = Math.max(0, Math.min(near ? PITCH_MAX : LIFT_MAX, PITCH_MAX - pitch));
     const test = (p, full) => {
       let b = this._sightClear(p, v, ty) ? 0 : 1;
       if (!near || (b && !full)) return b;
-      b += Math.max(0, this._coverFrac(p, v, ty) - 0.3);
+      b += this._coverFrac(p, v, ty);
       if (b && !full) return b;
       return b + Math.max(0, this._wallFrac(p, v, ty) - 0.3);
     };
     const out = this._liftOut || (this._liftOut = {});
+    this._cfSteep = 0;
     for (let l = 0; l < cap; l += 0.035)
       if (!test(pitch + l, false)) {
         out.lift = l;
         out.ok = true;
         out.bad = 0;
+        out.steep = near ? this._cfSteep : 0;
         return out;
       }
     out.bad = test(pitch + cap, true);
     out.lift = cap;
     out.ok = !out.bad;
+    out.steep = near ? this._cfSteep : 0;
     return out;
   }
   // (round 35) Past the cap the view turns away from the high side: the yaws
@@ -596,22 +637,29 @@ export class CameraRig {
     const h = this._yawHold;
     if (h && (Math.hypot(c.x - h.x, c.z - h.z) > 4 || Math.abs(c.dist / h.dist - 1) > 0.3)) this._yawHold = null;
     this._swingT = (this._swingT || 0) - dt;
-    // (only a view clearly spoiled at the cap turns: a hidden target, or
-    // terrain over a tenth past the limits)
-    if (here.bad <= 0.1 || this._yawHold || (this._swingT > 0 && dt < 1)) return false;
-    this._swingT = 0.4;
+    // (only a view spoiled at the cap turns: a hidden target, or terrain
+    // past the limits; round 39: past them at all, where it took a tenth
+    // over, and views were left 40% blurred hillside; or, round 39, a view
+    // that is more than STEEP_MAX cliff face round the target, sharp or not:
+    // a sheep at the foot of a cliff was framed against 70% dark rock)
+    const spoiled = here.bad > 0.02;
+    if ((!spoiled && !(here.steep > STEEP_MAX)) || this._yawHold || (this._swingT > 0 && dt < 1)) return false;
+    this._swingT = spoiled ? 0.4 : 1;
     const v = this._swV || (this._swV = {});
     v.x = c.x;
     v.z = c.z;
     v.dist = c.dist;
-    const hereBad = here.bad;
+    // (a cliff in the frame weighs like a lift: a tenth of the frame past a
+    // third about as much as 4 degrees)
+    const cliff = (st) => 40 * Math.max(0, st - 0.35);
+    const hereCost = (here.ok ? here.lift / DEG : 1000 + 100 * here.bad) + cliff(here.steep);
     let best = null,
       bestCost = Infinity;
     for (const off of SWING) {
       v.yaw = c.yaw + off;
       const r = this._liftAt(pitch, v, ty, true);
-      const cost = (r.ok ? r.lift / DEG : 1000 + 100 * r.bad) + 0.12 * (Math.abs(off) / DEG);
-      if (cost < bestCost && (r.ok || r.bad < hereBad - 0.15)) {
+      const cost = (r.ok ? r.lift / DEG : 1000 + 100 * r.bad) + 0.12 * (Math.abs(off) / DEG) + cliff(r.steep);
+      if (cost < bestCost && cost < hereCost - 3) {
         bestCost = cost;
         best = off;
       }
@@ -622,6 +670,47 @@ export class CameraRig {
     this._yawSeen = g.yaw;
     this._swingT = 1.5; // (no second turn straight after)
     return true;
+  }
+  // (round 39) How far along the line of sight (1 = where it is, down to
+  // DOLLY_MIN, never nearer the target than the close follow zoom; or out to
+  // DOLLY_MAX) the eye must move for terrain to cover no more of the frame
+  // than the limits (_coverFrac); failing that, the share that leaves
+  // clearly less covered, or 1.
+  _coverDolly(pitch, c) {
+    const v = this._dv || (this._dv = {});
+    v.x = c.x;
+    v.z = c.z;
+    v.yaw = c.yaw;
+    v.dist = c.dist;
+    const ty = this.target.y;
+    const here = this._coverFrac(pitch, v, ty);
+    if (here <= 0.02) return 1;
+    const kMin = Math.max(DOLLY_MIN, Math.min(1, this.closeMin / Math.max(0.1, c.dist)));
+    let best = 1,
+      bestOver = here - 0.08;
+    for (let k = 0.92; k >= kMin - 1e-6; k -= 0.06) {
+      v.dist = c.dist * k;
+      const o = this._coverFrac(pitch, v, ty);
+      if (o <= 0.02) return k;
+      if (o < bestOver) {
+        bestOver = o;
+        best = k;
+      }
+    }
+    if (best < 1) return best;
+    // nothing in front of the target clears it (the target stands in a
+    // cleft, the wall beside it as high as the eye): the eye backs out
+    // along the line of sight, up to DOLLY_MAX, until it looks over the wall
+    for (let k = 1.15; k <= DOLLY_MAX + 1e-6; k += 0.15) {
+      v.dist = c.dist * k;
+      const o = this._coverFrac(pitch, v, ty);
+      if (o <= 0.02) return k;
+      if (o < bestOver) {
+        bestOver = o;
+        best = k;
+      }
+    }
+    return best;
   }
   // Where a creature or craft is drawn this frame: between its last two
   // ticks (px, pz -> x, z) by the share of the next tick already run, as
@@ -685,6 +774,9 @@ export class CameraRig {
     // while a slope near the eye covers the lower frame (round 31) or a wall
     // beyond the target fills the upper frame (round 33). (round 35) The lift
     // stops at LIFT_MAX and PITCH_MAX; past that the view turns (_swing).
+    // (round 39) Close in, a frame covered by near terrain may lift past
+    // LIFT_MAX to PITCH_MAX, and what neither the lift nor a turn clears the
+    // eye slides in past (_coverDolly).
     if (c.dist < 30) {
       const near = c.dist < 16;
       const ty = this.target.y;
@@ -724,10 +816,17 @@ export class CameraRig {
         while (j > 0.4 && room(j) < 0) j -= 0.05;
         if (j > 0.4) k = j;
       }
+      // (round 39) terrain still covering the frame at the pitch and yaw
+      // the view settled on (no turn clears it, or the player holds the
+      // yaw): the eye slides in along the line of sight, past the slope
+      if (c.dist < 16) {
+        const kc = this._coverDolly(pitch, c);
+        k = k < 1 ? Math.min(k, kc) : kc;
+      }
       // (in at once, back out slowly)
       if (this._dolly == null || k < this._dolly) this._dolly = k;
       else this._dolly += (k - this._dolly) * (1 - Math.exp(-dt * 2.5));
-      if (this._dolly < 0.999) P.set(T.x + (P.x - T.x) * this._dolly, T.y + (P.y - T.y) * this._dolly, T.z + (P.z - T.z) * this._dolly);
+      if (Math.abs(this._dolly - 1) > 0.001) P.set(T.x + (P.x - T.x) * this._dolly, T.y + (P.y - T.y) * this._dolly, T.z + (P.z - T.z) * this._dolly);
       const hx = Math.min(W.w - 1, Math.max(0, P.x)),
         hz = Math.min(W.h - 1, Math.max(0, P.z));
       const floor = Math.max(0, W.heightAt(hx, hz)) + 0.8;

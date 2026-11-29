@@ -26,6 +26,7 @@ export function createBuildingMaterial(uniforms, { clip = false, inst = null } =
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = uniforms.uTime;
     sh.uniforms.uNight = uniforms.uNight;
+    sh.uniforms.uLamp = uniforms.uLamp || uniforms.uNight;
     sh.uniforms.uSnow = uniforms.uSnow || { value: 0 };
     if (inst) sh.uniforms.uBInst = inst;
     sh.vertexShader = sh.vertexShader
@@ -54,7 +55,9 @@ varying vec3 vKCol;
 varying vec4 vState;
 varying vec3 vLocal;
 varying float vFlags;
-varying float vCut;`,
+varying float vCut;
+flat varying float vPlane;
+flat varying float vPAx;`,
       )
       .replace(
         '#include <begin_vertex>',
@@ -68,7 +71,11 @@ vCut = cutShare(wsInst(wsBi, 2).x);
 #else
 vKCol = iColor; vState = iState; vFlags = 0.0; vCut = 0.0;
 #endif
-vTint = aTint; vGlow = aGlow; vLocal = position; vRoof = aRoof;`,
+vTint = aTint; vGlow = aGlow; vLocal = position; vRoof = aRoof;
+// (round 39) a wall's own plane (its x facing x, its z facing z), the same
+// for every pixel of a face (see the window cells below)
+vPAx = step(abs(normal.z), abs(normal.x));
+vPlane = mix(position.z, position.x, vPAx);`,
       );
     sh.fragmentShader = sh.fragmentShader
       .replace(
@@ -76,6 +83,7 @@ vTint = aTint; vGlow = aGlow; vLocal = position; vRoof = aRoof;`,
         `#include <common>
 uniform float uTime;
 uniform float uNight;
+uniform float uLamp;
 uniform float uSnow;
 varying float vTint;
 varying float vGlow;
@@ -85,6 +93,8 @@ varying vec3 vLocal;
 varying vec2 vRoof;
 varying float vFlags;
 varying float vCut;
+flat varying float vPlane;
+flat varying float vPAx;
 float wsHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }`,
       )
       .replace(
@@ -176,11 +186,20 @@ if (vRoof.x > 0.5) {
   // instance flags: 1 powered town (electric light), 2 floodlit heritage
   float powered = mod(vFlags, 2.0);
   float flood = mod(floor(vFlags * 0.5 + 0.01), 2.0);
-  float wid = floor(vLocal.x * 4.0 + 0.5) * 1.7 + floor(vLocal.z * 4.0 + 0.5) * 2.3 + floor(vLocal.y * 3.0) * 3.1;
+  // (round 39) the window cell: across a wall (x on a wall facing x, z on
+  // one facing z) its coordinate is the face's own plane, passed flat, so
+  // every pixel of the face rounds it alike; interpolated, it flipped from
+  // pixel to pixel on a wall standing on a cell edge, and lit windows there
+  // were full of dark speckle
+  float wsFx = floor(mix(vLocal.x, vPlane, vPAx) * 4.0 + 0.5);
+  float wsFz = floor(mix(vPlane, vLocal.z, vPAx) * 4.0 + 0.5);
+  float wid = wsFx * 1.7 + wsFz * 2.3 + floor(vLocal.y * 3.0) * 3.1;
   // each window cell's own random number (a hash, so lit and dark windows
   // scatter instead of running in diagonal stripes)
-  float wr = wsHash(vec3(floor(vLocal.x * 4.0 + 0.5) + floor(vLocal.z * 4.0 + 0.5) * 7.0 + 0.37, floor(vLocal.y * 3.0) + 0.61, fract(vState.z * 3.17) * 19.0 + 2.3));
-  float night = uNight * (1.0 - vState.x);
+  float wr = wsHash(vec3(wsFx + wsFz * 7.0 + 0.37, floor(vLocal.y * 3.0) + 0.61, fract(vState.z * 3.17) * 19.0 + 2.3));
+  // (round 39) lights come on as the light fails (uLamp, at dusk while the
+  // walls still hold the low sun), the walls darken by the night (uNight)
+  float night = max(uNight, uLamp) * (1.0 - vState.x);
   if (vGlow < 1.5) {
     // windows: warm lamplight, or steadier electric light in a powered town.
     // Each window cell is lit or dark on its own (35-60% lit, a share of its
@@ -235,6 +254,97 @@ if (vRoof.x > 0.5) {
       );
   };
   mat.customProgramCacheKey = () => 'wsBuilding' + (clip ? '-clip' : '');
+  return mat;
+}
+
+// (round 39) The shadow-pass twin of the building material on a batch: the
+// close-zoom cutaway reaches the shadow map too, so a cut building leaves no
+// shadow of itself on its empty plot (its depth was drawn whole into the
+// light's map). The cut is the instance's share (texel 2), sharpened as in
+// the colour pass; a building past half way out casts nothing. The renderer
+// redraws the cached static shadow map when that set changes
+// (BuildingRenderer._applyCut).
+export function createBuildingDepthMaterial(inst) {
+  const mat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uBInst = inst;
+    sh.vertexShader = sh.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+${CUT_SHARE}
+#ifdef USE_BATCHING
+uniform highp sampler2D uBInst;
+#endif
+varying float vCut;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+#ifdef USE_BATCHING
+{
+  int wsSize = textureSize(uBInst, 0).x;
+  int wsJ = int(getIndirectIndex(gl_DrawID)) * ${INST_TEXELS} + 2;
+  vCut = cutShare(texelFetch(uBInst, ivec2(wsJ % wsSize, wsJ / wsSize), 0).x);
+}
+#else
+vCut = 0.0;
+#endif`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vCut;')
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (vCut > 0.5) discard;');
+  };
+  mat.customProgramCacheKey = () => 'wsBuildingDepth';
+  return mat;
+}
+
+// (round 39) The shadow-pass twin of withCutaway, for the fences and staffs
+// that cast shadows: inside a cut plot (uCutBox) past half way out they cast
+// none, so no fence or flagpole shadow is left on a cleared plot.
+export function createCutawayDepthMaterial() {
+  const mat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uCut = CAM_CUT.uCut;
+    sh.uniforms.uCutBox = CAM_CUT.uCutBox;
+    sh.uniforms.uCutA = CAM_CUT.uCutA;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWsW;')
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+{
+  vec4 wsWp = vec4(transformed, 1.0);
+#ifdef USE_BATCHING
+  wsWp = batchingMatrix * wsWp;
+#endif
+#ifdef USE_INSTANCING
+  wsWp = instanceMatrix * wsWp;
+#endif
+  vWsW = (modelMatrix * wsWp).xyz;
+}`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uCut;
+uniform vec4 uCutBox[${CUT_N}];
+uniform float uCutA[${CUT_N}];
+varying vec3 vWsW;`,
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+if (uCut > 0.001) {
+  for (int i = 0; i < ${CUT_N}; i++) {
+    vec4 bx = uCutBox[i];
+    if (uCutA[i] > 0.5 && vWsW.x > bx.x && vWsW.x < bx.z && vWsW.z > bx.y && vWsW.z < bx.w) discard;
+  }
+}`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'wsCutawayDepth';
   return mat;
 }
 

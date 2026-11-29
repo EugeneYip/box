@@ -1677,22 +1677,41 @@ export class Inspector {
         .map((e) => e.getBoundingClientRect())
         .filter((r) => r.width > 0 && r.height > 0);
     }
-    const lw0 = pin.firstChild.offsetWidth || 60;
-    const box = { l: x - Math.max(10, lw0 / 2) - 4, r: x + Math.max(10, lw0 / 2) + 4, t: sy - 42, b: sy + 2 };
-    if (this._hudRects.some((r) => box.l < r.right && box.r > r.left && box.t < r.bottom && box.b > r.top)) {
+    const over = (b) => this._hudRects.some((r) => b.l < r.right && b.r > r.left && b.t < r.bottom && b.b > r.top);
+    // (round 39) only the marker itself under a panel hides the pin: a
+    // selected bus's whole pin went whenever its name tag touched the age
+    // chip, a news line or the card, so at 47 and 9 tiles it showed none.
+    // The name tag now moves aside, clear of the panel, or gives way to the
+    // marker alone.
+    if (over({ l: x - 8, r: x + 8, t: sy - 18, b: sy + 2 })) {
       pin.classList.remove('is-shown');
       return;
     }
-    pin.style.transform = `translate(${x.toFixed(1)}px, ${sy.toFixed(1)}px)`;
-    const lab = pin.firstChild;
-    const lw = lab.offsetWidth || 0;
-    const shift = Math.max(8, Math.min(innerWidth - 8 - lw, x - lw / 2)) - (x - lw / 2);
-    lab.style.transform = `translateX(calc(-50% + ${shift.toFixed(0)}px))`;
-    pin.classList.add('is-shown');
     // a followed or hidden creature keeps its name tag; otherwise show the marker only
     // (round 37: a selected vehicle keeps its name tag too: at 26-30 tiles a
     // selected bus was a 12 px ring among its loop's stop rings)
-    pin.classList.toggle('has-label', this.game.cameraRig.follow === ref || kind === 'building' || kind === 'vessel');
+    let label = this.game.cameraRig.follow === ref || kind === 'building' || kind === 'vessel';
+    const lab = pin.firstChild;
+    const lw = lab.offsetWidth || 60;
+    const half = Math.max(10, lw / 2) + 4;
+    let dx = 0;
+    if (label) {
+      const tagAt = (o) => ({ l: x + o - half, r: x + o + half, t: sy - 42, b: sy - 15 });
+      if (over(tagAt(0))) {
+        label = false;
+        for (const o of [half, -half, 2 * half, -2 * half])
+          if (x + o - half > 8 && x + o + half < innerWidth - 8 && !over(tagAt(o))) {
+            dx = o;
+            label = true;
+            break;
+          }
+      }
+    }
+    pin.style.transform = `translate(${x.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+    const shift = Math.max(8, Math.min(innerWidth - 8 - lw, x + dx - lw / 2)) - (x - lw / 2);
+    lab.style.transform = `translateX(calc(-50% + ${shift.toFixed(0)}px))`;
+    pin.classList.add('is-shown');
+    pin.classList.toggle('has-label', label);
   }
 
   update(dt) {
