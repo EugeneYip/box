@@ -9,7 +9,9 @@ export default [
   country('mainland', { must: true }),
   country('roc', { capital: 'Taipei', must: true }),
   country('japan', { must: true }),
-  country('south-korea', { must: true }),
+  // (round 41) in royal blue: left to the usual pick it took ochre, beside
+  // the ROC's saffron (two gold banners side by side on this map)
+  country('south-korea', { must: true, color: 0x2d52b0 }),
   country('indonesia'),
   country('philippines'),
   country('vietnam'),

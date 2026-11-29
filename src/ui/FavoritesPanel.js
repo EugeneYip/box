@@ -230,7 +230,9 @@ export class FavoritesPanel {
       // (round 39) "Short of food" whenever the food bar is amber (the line
       // flipped to "Raising 19 buildings" while the town still went hungry)
       const low = v.starving || (v.foodCap > 0 && v.food / v.foodCap < 0.1);
-      const doing = low ? 'Short of food' : building ? `Raising ${building} building${building > 1 ? 's' : ''}` : war ? 'Its realm is at war' : 'Living in peace';
+      // (round 41) at FOOD 0 the line says so in red: "Starving"
+      const starve = v.foodCap > 0 && Math.floor(v.food || 0) <= 0;
+      const doing = starve ? 'Starving' : low ? 'Short of food' : building ? `Raising ${building} building${building > 1 ? 's' : ''}` : war ? 'Its realm is at war' : 'Living in peace';
       return {
         name: v.name || 'Village',
         // (round 39) a plain village's line is its people and realm ("Village ·
@@ -239,6 +241,7 @@ export class FavoritesPanel {
         place: kname(v.kingdom) || 'Unclaimed',
         color: kcolor(v.kingdom),
         doing,
+        starve,
         // (round 35) a starving town's bar, track and number are amber too
         // (it had only the bar's fill, empty at 0 food: nothing showed)
         meter: v.foodCap > 0 ? { v: Math.max(0, Math.min(1, v.food / v.foodCap)), text: `${Math.floor(v.food)} / ${v.foodCap}`, label: 'Food', cls: low ? 'is-bad is-low' : '' } : null,
@@ -420,6 +423,10 @@ export class FavoritesPanel {
     if (R.sig.war !== !!info.war) {
       R.sig.war = !!info.war;
       R.el.classList.toggle('is-war', !!info.war);
+    }
+    if (R.sig.starve !== !!info.starve) {
+      R.sig.starve = !!info.starve;
+      R.el.classList.toggle('is-starve', !!info.starve);
     }
     const m = info.meter;
     const mKey = m ? `${m.v.toFixed(3)}|${m.text}|${m.cls}` : '';

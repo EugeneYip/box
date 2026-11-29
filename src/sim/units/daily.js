@@ -40,6 +40,10 @@ const SCHOOL_H0 = 7.5,
   SCHOOL_LAST = 14.8,
   SCHOOL_END = 15.2;
 const SCHOOL_CUT = new Set(['play', 'help', 'chore', 'goto', 'inside']);
+// (round 41) episodes that keep their place even in a street's roadway: the
+// ranks of a drill, a guard's post, a pair walking or sitting together, a
+// parent by a child, a wait facing the arrival point, and the hidden ones
+const KERB_KEEP = new Set(['drill', 'guard', 'court', 'mind', 'pair', 'hold', 'wait', 'inside', 'privy', 'school', 'pray', 'mourn']);
 const DAY_S = 360; // game seconds per day (src/core/Game.js DAY_SECONDS)
 const H = DAY_S / 24; // game seconds per hour
 const MEAL = [
@@ -624,7 +628,11 @@ export function installDaily(Units) {
     }
     if (opts.x != null) {
       const s = opts.free ? { x: opts.x, z: opts.z } : this._dlSpot(u, opts.x, opts.z, 3, !opts.g);
-      if (s && (s.x - u.x) ** 2 + (s.z - u.z) ** 2 > 0.3) {
+      // (round 41) half a tile off a spot on the sidewalk, in the roadway,
+      // still walks there: 0.55 tiles counted as there, and a person ate or
+      // did a chore in the street beside the sidewalk spot they were sent to
+      const d2 = s ? (s.x - u.x) ** 2 + (s.z - u.z) ** 2 : 0;
+      if (s && (d2 > 0.3 || (d2 > 0.0025 && !opts.g && this._kerbSpot(u.x, u.z, u.id)))) {
         dl.x = s.x;
         dl.z = s.z;
         dl.ph = 'go';
@@ -779,7 +787,10 @@ export function installDaily(Units) {
       if (this._dlThreat(u, v)) return false;
       if (!u.target && !u.path) {
         const dd = (dl.x - u.x) ** 2 + (dl.z - u.z) ** 2;
-        if (dd < 0.7 || ++dl.tries > 2) this._dlArrive(u, dl);
+        // (round 41) near enough, unless that leaves them in the roadway
+        // short of a spot that is not
+        const short = dd > 0.01 && !dl.g && this._kerbSpot(u.x, u.z, u.id) && !this._kerbSpot(dl.x, dl.z, u.id);
+        if ((dd < 0.7 && !short) || ++dl.tries > 2) this._dlArrive(u, dl);
         else if (!this.moveTo(u, dl.x, dl.z)) this._dlArrive(u, dl);
         else u.state = 'walk';
       } else if (u.state !== 'walk' && u.state !== 'run') u.state = 'walk';
@@ -788,6 +799,24 @@ export function installDaily(Units) {
       return true;
     }
     if (this._dlThreat(u, v)) return false;
+    // (round 41) doing something while standing in a street's roadway
+    // (eating, a chore, cheering, a breather between games of tag): onto
+    // its sidewalk first. Only those on their own and with nothing to stand
+    // by (a group keeps its ring, a guard his post); people with an activity
+    // were left standing in the street (21 of 188 by year 21)
+    if (!u.target && !u.path && !dl.g && !KERB_KEEP.has(dl.k) && now >= (u._kerbT || 0)) {
+      u._kerbT = now + 1.5;
+      const kb = this._kerbSpot(u.x, u.z, u.id);
+      if (kb && this.moveTo(u, kb.x, kb.z)) {
+        dl.x = kb.x;
+        dl.z = kb.z;
+        dl.ph = 'go';
+        dl.tries = 0;
+        u.state = 'walk';
+        if (dl.k === 'chore') u.data.workAnim = null;
+        return true;
+      }
+    }
     const r = Math.random();
     switch (dl.k) {
       case 'social': {
@@ -822,7 +851,8 @@ export function installDaily(Units) {
               tz = dl.cz + Math.cos(a) * rr;
             const w = this.game.world;
             const ti = Math.floor(tz) * w.w + Math.floor(tx);
-            if (w.building[ti] < 0 && this._pathable(u, Math.floor(tx), Math.floor(tz))) {
+            // (round 41: never out into a street's roadway)
+            if (w.building[ti] < 0 && this._pathable(u, Math.floor(tx), Math.floor(tz)) && !this._kerbSpot(tx, tz, u.id)) {
               u.target = { x: tx, z: tz };
               u.path = null;
               u.state = 'run';

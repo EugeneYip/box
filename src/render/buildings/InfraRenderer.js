@@ -55,6 +55,11 @@ const VIADUCT = EMB_MAX;
 const PIER_GAP = 1.6; // tiles between a bridge's piers
 // (round 39) a rail bank's run across per unit of fall (its slope)
 const BANK_RUN = 0.8;
+// (round 41) a bridge runs on over a bank standing more than ABUT_H over
+// the ground and ends on a stone abutment; a stretch of bank shorter than
+// BANK_MIN (tiles) between two bridges is bridged
+const ABUT_H = 0.1,
+  BANK_MIN = 1.3;
 // (round 35) ground edits are applied to the tracks they touch at most this
 // often (ms)
 const EDIT_GAP = 2500;
@@ -71,11 +76,13 @@ const EMIT_MS = 10;
 // (tiles) share one headwall (round 39: wider along and across, and turned
 // up to about 40 degrees apart, at levels at most MOUTH_DY apart; round
 // 38's pair a tile apart, one a little ahead of the other, kept two
-// headwalls whose wing walls zigzagged)
-const MOUTH_LAT = 2.3,
-  MOUTH_ALONG = 1.25,
+// headwalls whose wing walls zigzagged; round 41: wider again, up to about
+// three tiles across, as two lines going under one hillside side by side,
+// a rail line and a guideway say, stood two separate headwalls apart)
+const MOUTH_LAT = 3.3,
+  MOUTH_ALONG = 1.5,
   MOUTH_DOT = 0.75,
-  MOUTH_DY = 0.6;
+  MOUTH_DY = 1.2;
 // (round 39) a highway run's end: its centre dips this far under the
 // ground there and ramps up at the road's approach grade; over its last
 // HW_END_T tiles the deck turns to lie on the ground across, its edges
@@ -425,6 +432,38 @@ export class InfraRenderer {
         hide,
         elevated ? 'maglev' : 'rail',
       );
+    // (round 41) which steps ride on a bridge: over the water, or where the
+    // bed stands higher than an embankment at a toe; a bridge runs on over
+    // a bank that stands more than ABUT_H over the ground beside it, and a
+    // stretch of bank shorter than BANK_MIN between two bridges is bridged
+    // too; where a bridge meets the bank or the ground a stone abutment
+    // closes its end (round 40: the bank tapered from a bridge's deck down
+    // to the ground as a long dark wedge, and short banks between two
+    // spans stood out beside the girders as brown flaps)
+    const BR = new Uint8Array(n);
+    if (!elevated) {
+      for (let i = 0; i + 1 < n; i++) {
+        const ha = Y[i].y - Y[i].g,
+          hb = Y[i + 1].y - Y[i + 1].g;
+        BR[i] = Y[i].wet || Y[i + 1].wet || Math.max(ha, hb, BK[i].hi, BK[i + 1].hi) > VIADUCT ? 1 : 0;
+      }
+      const high = (i) => Math.max(Y[i].y - Math.max(Y[i].g, SEA_LEVEL), Y[i + 1].y - Math.max(Y[i + 1].g, SEA_LEVEL)) > ABUT_H;
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 1; i + 1 < n; i++) if (!BR[i] && BR[i - 1] && high(i) && !(hide && hide[i + 1])) BR[i] = 1;
+        for (let i = n - 3; i >= 0; i--) if (!BR[i] && BR[i + 1] && high(i) && !(hide && hide[i])) BR[i] = 1;
+      }
+      for (let i = 0; i + 1 < n; ) {
+        if (BR[i]) {
+          i++;
+          continue;
+        }
+        let j = i,
+          len = 0;
+        while (j + 1 < n && !BR[j]) len += Math.min(3, Math.hypot(P[j * 2 + 2] - P[j * 2], P[j * 2 + 3] - P[j * 2 + 1])), j++;
+        if (i > 0 && j + 1 < n && BR[i - 1] && BR[j] && len < BANK_MIN) for (let m = i; m < j; m++) BR[m] = 1;
+        i = j;
+      }
+    }
     let arc = 0,
       lastPier = -1e9,
       lastPillar = -1e9;
@@ -463,8 +502,14 @@ export class InfraRenderer {
       far.push(ax, ya + 0.02, az, bx, yb + 0.02, bz);
       const ha = ya - Y[i].g,
         hb = yb - Y[i + 1].g;
-      const bridge = Y[i].wet || Y[i + 1].wet || Math.max(ha, hb, BK[i].hi, BK[i + 1].hi) > VIADUCT;
+      const bridge = !!BR[i];
       const sw = a0 < swLen;
+      // (round 41) a stone abutment where a bridge ends on dry ground
+      for (const [k, other] of [
+        [i, i - 1],
+        [i + 1, i + 1],
+      ])
+        if (bridge && other >= 0 && other + 1 < n && !BR[other] && !Y[k].wet && !(hide && hide[k])) this._abutment(E, S[k], Y[k].y, BK[k], k === i ? 1 : -1);
       // (across a town's core: a concrete viaduct over the streets, its
       // piers on T-heads, parapets either side)
       const town = seg.core && (seg.core[i] || seg.core[i + 1]);
@@ -804,6 +849,35 @@ export class InfraRenderer {
     }
     return out;
   }
+  // (round 41) A bridge's stone abutment at point Sm [x, z, tx, tz] of a
+  // line whose bed's top is at y, banks K (_banks), the bridge on the side
+  // `on` (+1: along the line's heading): a wall across the line from the
+  // ground up to just under the bed, as wide as the girders at its top and
+  // as the bank's toes at its foot, its back face at the point and its face
+  // under the bridge's end, with a pale coping
+  _abutment(E, Sm, y, K, on) {
+    const [x, z, tx, tz] = Sm;
+    const { nx, nz } = K;
+    const TH = 0.14;
+    const top = y - 0.004;
+    const wt = DECK_W * 0.7;
+    const gl = Math.max(this._h(x + nx * (K.oL + 0.04), z + nz * (K.oL + 0.04)), SEA_LEVEL),
+      gr = Math.max(this._h(x - nx * (K.oR + 0.04), z - nz * (K.oR + 0.04)), SEA_LEVEL),
+      gc = Math.max(this._h(x, z), SEA_LEVEL);
+    if (top - Math.min(gl, gr, gc) < 0.03) return;
+    const wl = Math.max(wt, K.oL + 0.04),
+      wr = Math.max(wt, K.oR + 0.04);
+    for (const d of [0, TH * on]) {
+      const cx = x + tx * d,
+        cz = z + tz * d;
+      E.quad([cx + nx * wt, top, cz + nz * wt], [cx - nx * wt, top, cz - nz * wt], [cx - nx * wr, gr - 0.12, cz - nz * wr], [cx + nx * wl, gl - 0.12, cz + nz * wl], COL.portal);
+    }
+    // its top and its two slanting ends
+    const o = TH * on;
+    E.quad([x + nx * wt, top, z + nz * wt], [x - nx * wt, top, z - nz * wt], [x - nx * wt + tx * o, top, z - nz * wt + tz * o], [x + nx * wt + tx * o, top, z + nz * wt + tz * o], COL.coping);
+    E.quad([x + nx * wt, top, z + nz * wt], [x + nx * wt + tx * o, top, z + nz * wt + tz * o], [x + nx * wl + tx * o, gl - 0.12, z + nz * wl + tz * o], [x + nx * wl, gl - 0.12, z + nz * wl], COL.portal);
+    E.quad([x - nx * wt, top, z - nz * wt], [x - nx * wt + tx * o, top, z - nz * wt + tz * o], [x - nx * wr + tx * o, gr - 0.12, z - nz * wr + tz * o], [x - nx * wr, gr - 0.12, z - nz * wr], COL.portal);
+  }
   // which side a branch turns to (+1 right, -1 left of its first direction)
   _turnSide(P) {
     const n = P.length / 2;
@@ -936,6 +1010,7 @@ export class InfraRenderer {
     const HY = seg.hy && seg.hy.length === n ? seg.hy : null;
     const tun = seg.htun && seg.htun.length === n ? seg.htun : null;
     const Yh = G.map((g, i) => (HY && Number.isFinite(HY[i]) ? HY[i] : Math.max(hw[i] === 2 || g < SEA_LEVEL ? SEA_LEVEL + 0.3 * BS : g, Gmax[i] + 0.035)));
+    const wetAt = (i) => hw[i] === 2 || G[i] < SEA_LEVEL;
     // (round 27) the ramps run only out from a bridge and along the drawn
     // road: a deck carried on at the grade from the top of a slope stood on
     // tall pillars over a canyon edge, and one ended in mid-air at a bank
@@ -944,8 +1019,11 @@ export class InfraRenderer {
       for (let i = 1; i < n; i++) if (hw[i] && hw[i - 1] && up(i - 1)) Yh[i] = Math.max(Yh[i], Yh[i - 1] - 0.08);
       for (let i = n - 2; i >= 0; i--) if (hw[i] && hw[i + 1] && up(i + 1)) Yh[i] = Math.max(Yh[i], Yh[i + 1] - 0.08);
     }
-    // every run starts and ends on the ground: a raised end is cut back to
-    // its last point at grade (a run with none is not drawn)
+    // every run starts and ends on the ground. Round 41: the sim's levels
+    // (seg.hy) already bring each end down to its street on a ramp and
+    // never into the ground on the way (modern.js hwLevels), so the deck is
+    // drawn as laid; without them a raised end is cut back to its last
+    // point at grade (a run with none is not drawn)
     const draw = new Uint8Array(n);
     for (let i = 0; i < n; ) {
       if (!hw[i]) {
@@ -956,19 +1034,20 @@ export class InfraRenderer {
       while (j < n && hw[j]) j++;
       let a = i,
         b = j - 1;
-      while (a <= b && Yh[a] - Gmax[a] > 0.1) a++;
-      while (b >= a && Yh[b] - Gmax[b] > 0.1) b--;
+      if (!HY) {
+        while (a <= b && Yh[a] - Gmax[a] > 0.1) a++;
+        while (b >= a && Yh[b] - Gmax[b] > 0.1) b--;
+      }
       for (let m = a; m <= b; m++) draw[m] = 1;
       i = j;
     }
-    // (round 39) each drawn run's ends come down to the ground: the deck's
-    // centre ramps down to it at the road's approach grade, and over its
+    // (round 39) each drawn run's ends come down to the ground: over its
     // last HW_END_T tiles its cross-section turns from level to lying on
     // the ground across its width (each edge just over the ground there),
-    // so it meets its street flush on a side slope too (round 38: an end
-    // cut back by the sim or here stood level across, its low edge and
-    // open end over the drop, a raw deck edge in mid-air). Not where a
+    // so it meets its street flush on a side slope too. Not where a
     // branch's road runs on into its trunk's (hwJoin), nor in a bore.
+    // (round 41: the ramp itself is the sim's; round 40 ramped the deck
+    // again here, just over the ground under its centre line only)
     const endW = new Float32Array(n);
     const joinA = seg.junction && hwJoin(seg) != null;
     for (let i = 0; i < n; ) {
@@ -984,14 +1063,16 @@ export class InfraRenderer {
       ]) {
         if ((e === 0 && st > 0 && joinA) || (tun && tun[e])) continue;
         let d = 0;
-        const t0 = G[e] - HW_DIP;
-        for (let k = e; k >= i && k < j; k += st) {
-          if (k !== e) d += Math.min(3, Math.hypot(C[k][0] - C[k - st][0], C[k][1] - C[k - st][1]));
-          const v = t0 + d * HW_RAMP_G;
-          if (v >= Yh[k]) break;
-          Yh[k] = k === e ? v : Math.max(v, Math.min(Yh[k], G[k] + 0.015));
+        if (!HY) {
+          const t0 = G[e] - HW_DIP;
+          for (let k = e; k >= i && k < j; k += st) {
+            if (k !== e) d += Math.min(3, Math.hypot(C[k][0] - C[k - st][0], C[k][1] - C[k - st][1]));
+            const v = t0 + d * HW_RAMP_G;
+            if (v >= Yh[k]) break;
+            Yh[k] = v;
+          }
+          d = 0;
         }
-        d = 0;
         for (let k = e; k >= i && k < j; k += st) {
           if (k !== e) d += Math.min(3, Math.hypot(C[k][0] - C[k - st][0], C[k][1] - C[k - st][1]));
           if (d >= HW_END_T) break;
@@ -1005,16 +1086,6 @@ export class InfraRenderer {
     // a hair higher there, so the two decks never flicker into each other)
     if (seg.junction)
       for (let i = 0; i < Math.min(n, 10); i++) Yh[i] += 0.006 * (1 - i / 10);
-    // the deck's level at point i, o across (+ left): level across at Yh,
-    // tilted toward the ground's own slope across near a run's end
-    const YL = new Float32Array(n),
-      YR = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const w = endW[i];
-      YL[i] = w ? Yh[i] + (Math.max(GL[i], SEA_LEVEL) + HW_SKIN - Yh[i]) * w : Yh[i];
-      YR[i] = w ? Yh[i] + (Math.max(GR[i], SEA_LEVEL) + HW_SKIN - Yh[i]) * w : Yh[i];
-    }
-    const dy = (i, o) => (YL[i] + YR[i]) * 0.5 + (o / SO) * (YL[i] - YR[i]) * 0.5;
     // the tunnels' mouths (marking the points behind them, not drawn)
     const hide = tun ? new Uint8Array(n) : null;
     if (tun) {
@@ -1025,6 +1096,41 @@ export class InfraRenderer {
       for (let i = 0; i < n; i++) t2[i] = tun[i] && hw[i] ? 1 : 0;
       this._portals(E, S, Array.from(Yh), Array.from(Gmax), t2, SO + 0.04, HW_COVER, hide, 'hw');
     }
+    // the deck's level at point i across it: at the edges, the
+    // carriageway's edges and the centre (HO, + left): level across at Yh,
+    // turning to lie on the ground there near a run's end (round 41: at
+    // each of the five, not along a straight line from edge to edge, which
+    // bridged the dip of a street between two higher kerbs as a raised
+    // slab), and never under the ground: where the ground at any of them
+    // stands over the deck (out of a bore's mouth) that one is lifted clear
+    // (round 40: the grass poked through one edge of an end's ramp in a
+    // sawtooth down a slope)
+    const HO = [SO, HW_W / 2, 0, -HW_W / 2, -SO];
+    const YV = new Float32Array(n * 5);
+    let lifted = 0;
+    for (let i = 0; i < n; i++) {
+      const w = endW[i];
+      const free = draw[i] && !wetAt(i) && !(hide && hide[i]);
+      for (let k = 0; k < 5; k++) {
+        const o = HO[k];
+        const gy = k === 0 ? GL[i] : k === 4 ? GR[i] : k === 2 ? G[i] : gAt(i, o);
+        let y = w ? Yh[i] + (Math.max(gy, SEA_LEVEL) + HW_SKIN - Yh[i]) * w : Yh[i];
+        if (free && gy + HW_SKIN > y) {
+          lifted = Math.max(lifted, gy + HW_SKIN - y);
+          y = gy + HW_SKIN;
+        }
+        YV[i * 5 + k] = y;
+      }
+    }
+    if (lifted > 0.03) this._partHwLift = Math.max(this._partHwLift || 0, lifted);
+    const YL = (i) => YV[i * 5],
+      YR = (i) => YV[i * 5 + 4];
+    const dy = (i, o) => {
+      let k = 0;
+      while (k < 3 && o < HO[k + 1]) k++;
+      const t = (HO[k] - o) / (HO[k] - HO[k + 1]);
+      return YV[i * 5 + k] + (YV[i * 5 + k + 1] - YV[i * 5 + k]) * Math.min(1, Math.max(0, t));
+    };
     // (round 39) the drawn ends, for the probes: each end of a drawn run out
     // of a bore, its deck's edges and the ground under them
     const ends = this._partHwEnds;
@@ -1035,7 +1141,7 @@ export class InfraRenderer {
           last = i === n - 1 || !draw[i + 1] || (hide && hide[i + 1]);
         if (!first && !last) continue;
         const portal = (first && i > 0 && hide?.[i - 1]) || (last && i < n - 1 && hide?.[i + 1]);
-        ends.push({ x: C[i][0], z: C[i][1], yl: YL[i], yr: YR[i], gl: GL[i], gr: GR[i], gc: G[i], join: i === 0 && joinA, portal: !!portal });
+        ends.push({ x: C[i][0], z: C[i][1], yl: YL(i), yr: YR(i), yc: dy(i, 0), gl: GL[i], gr: GR[i], gc: G[i], join: i === 0 && joinA, portal: !!portal });
       }
     // the cross-section at point i, o across (+ left), at height y
     const X = (i, o, y) => [C[i][0] + Nx[i] * o * Mi[i], y, C[i][1] + Nz[i] * o * Mi[i]];
@@ -1044,7 +1150,7 @@ export class InfraRenderer {
     // fascia over the water
     const foot = (i, side) => {
       const ge = side > 0 ? GL[i] : GR[i];
-      const top = side > 0 ? YL[i] : YR[i];
+      const top = side > 0 ? YL(i) : YR(i);
       if (wet(i) || ge < SEA_LEVEL) return top - 0.14;
       return Math.min(ge - 0.08, top - 0.06);
     };
@@ -1073,7 +1179,8 @@ export class InfraRenderer {
       // the deck: shoulder, carriageway, shoulder (one surface across)
       const D = (k, o, up = 0) => X(k, o, dy(k, o) + up);
       E.quad(D(i, SO), D(j, SO), D(j, HA), D(i, HA), shoulder);
-      E.quad(D(i, HA), D(j, HA), D(j, -HA), D(i, -HA), COL.asphalt);
+      E.quad(D(i, HA), D(j, HA), D(j, 0), D(i, 0), COL.asphalt);
+      E.quad(D(i, 0), D(j, 0), D(j, -HA), D(i, -HA), COL.asphalt);
       E.quad(D(i, -HA), D(j, -HA), D(j, -SO), D(i, -SO), shoulder);
       // concrete side walls from both edges down into the ground, or a
       // fascia where the deck stands higher than that over the ground
@@ -1136,6 +1243,7 @@ export class InfraRenderer {
     const E = new Emit();
     const portals = (this._partPortals = []);
     const hwEnds = (this._partHwEnds = []);
+    this._partHwLift = 0;
     const far = [],
       farC = [];
     const farCol = (from, hex) => {
@@ -1155,7 +1263,7 @@ export class InfraRenderer {
       farCol(n1, 0x34373c);
     }
     this._partPortals = this._partHwEnds = null;
-    return { ...E.pack(), far: Float32Array.from(far), farC: Float32Array.from(farC), wire: new Float32Array(0), portals, hwEnds };
+    return { ...E.pack(), far: Float32Array.from(far), farC: Float32Array.from(farC), wire: new Float32Array(0), portals, hwEnds, hwLift: this._partHwLift };
   }
 
   // Rebuild the drawn geometry. Round 37: each stretch's and power line's
@@ -1388,9 +1496,11 @@ export class InfraRenderer {
     // (every tunnel mouth drawn: the inspector and the probes read these)
     this.portals = [];
     this.hwEnds = []; // (round 39: the highway runs' drawn ends)
+    this.hwLift = []; // (round 41: the most a part lifted its deck clear of the ground, past 0.03)
     for (const p of parts) {
       if (p.portals) for (const q of p.portals) this.portals.push(q);
       if (p.hwEnds) for (const q of p.hwEnds) this.hwEnds.push(q);
+      if (p.hwLift) this.hwLift.push(p.hwLift);
     }
     const set = (key, geo, make) => {
       let o = this[key];

@@ -498,6 +498,47 @@ function stopTagTexture(text, next) {
   return t;
 }
 
+// (round 41) An arrow on a bus route, pointing right (+x): one head where the
+// bus runs that street one way, a head at each end where it runs it out and
+// back (Larkthorpe's loop read as a U with no closing leg: the bus ran back
+// along its own way, and the map did not say so)
+function routeArrowTexture(both) {
+  const c = document.createElement('canvas');
+  c.width = both ? 96 : 64;
+  c.height = 48;
+  const x = c.getContext('2d');
+  const y = 24,
+    L = 8,
+    R = c.width - 8;
+  const path = () => {
+    x.beginPath();
+    x.moveTo(both ? L + 13 : L + 2, y);
+    x.lineTo(R - 13, y);
+    x.moveTo(R - 17, y - 13);
+    x.lineTo(R - 3, y);
+    x.lineTo(R - 17, y + 13);
+    if (both) {
+      x.moveTo(L + 17, y - 13);
+      x.lineTo(L + 3, y);
+      x.lineTo(L + 17, y + 13);
+    }
+  };
+  x.lineCap = 'round';
+  x.lineJoin = 'round';
+  path();
+  x.strokeStyle = 'rgba(30,20,6,0.95)';
+  x.lineWidth = 14;
+  x.stroke();
+  path();
+  x.strokeStyle = '#fff3cf';
+  x.lineWidth = 6.5;
+  x.stroke();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.userData = { w: c.width, h: c.height };
+  return t;
+}
+
 export class BrushCursor {
   constructor(game) {
     this.game = game;
@@ -515,6 +556,13 @@ export class BrushCursor {
     // pale gold read as the cream centre line of the streets it runs along)
     this.routeGold = new THREE.Color('#ffb21a');
     this.routeCase = new THREE.Color('#2a1c08');
+    // (round 41) ...kept bright at night (it fell to a dull brown on its
+    // dark casing), with arrows the way the bus runs
+    this._routeCol = new THREE.Color();
+    this.routeArrows = [];
+    this._arrowTex = null;
+    this._arrowPts = null;
+    this._arrowAt = [];
     this._tintFor = null;
     this.xray = {};
     for (const k of ['figure', 'beast']) {
@@ -587,6 +635,90 @@ export class BrushCursor {
     return this._tgt;
   }
 
+  // (round 41) Arrows along a bus route [x, z, ...] (closed, in the order the
+  // bus drives it): about every three tiles, clear of the stops, one way
+  // where the bus runs a street one way and both ways where it runs it out
+  // and back (each such stretch gets one double arrow, not two)
+  _routeArrowsAt(pts, stops) {
+    const n = pts.length / 2;
+    const key = (x, z) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
+    const ek = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
+    const dirs = new Map();
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const ka = key(pts[i * 2], pts[i * 2 + 1]),
+        kb = key(pts[j * 2], pts[j * 2 + 1]);
+      if (ka === kb) continue;
+      const k = ek(ka, kb);
+      dirs.set(k, (dirs.get(k) || 0) | (ka < kb ? 1 : 2));
+    }
+    const out = [];
+    const STEP = 3;
+    let run = STEP * 0.5;
+    for (let i = 0; i < n && out.length < 18; i++) {
+      const j = (i + 1) % n;
+      const ax = pts[i * 2],
+        az = pts[i * 2 + 1],
+        bx = pts[j * 2],
+        bz = pts[j * 2 + 1];
+      const L = Math.hypot(bx - ax, bz - az);
+      if (L < 1e-3) continue;
+      run += L;
+      if (run < STEP) continue;
+      const x = (ax + bx) / 2,
+        z = (az + bz) / 2;
+      if (stops?.some((s) => Math.hypot(s.x - x, s.z - z) < 1.3)) continue;
+      if (out.some((o) => Math.hypot(o.x - x, o.z - z) < 1.8)) continue;
+      const both = dirs.get(ek(key(ax, az), key(bx, bz))) === 3;
+      out.push({ x, z, dx: (bx - ax) / L, dz: (bz - az) / L, both });
+      run = 0;
+    }
+    return out;
+  }
+  _routeArrowsDraw(pts, stops, lift, lk) {
+    const g = this.game;
+    if (this._arrowPts !== pts) {
+      this._arrowPts = pts;
+      this._arrowAt = this._routeArrowsAt(pts, stops);
+    }
+    const A = this._arrowAt;
+    this._arrowTex ||= [routeArrowTexture(false), routeArrowTexture(true)];
+    const cam = g.cameraRig.camera;
+    cam.updateMatrixWorld();
+    const v0 = (this._av0 ||= new THREE.Vector3()),
+      v1 = (this._av1 ||= new THREE.Vector3());
+    for (let k = 0; k < Math.max(A.length, this.routeArrows.length); k++) {
+      const a = A[k];
+      let sp = this.routeArrows[k];
+      if (!a) {
+        if (sp) sp.visible = false;
+        continue;
+      }
+      if (!sp) {
+        sp = this.routeArrows[k] = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, depthTest: false, fog: false, toneMapped: false }));
+        sp.renderOrder = 990;
+        sp.frustumCulled = false;
+        g.scene.add(sp);
+      }
+      const tex = this._arrowTex[a.both ? 1 : 0];
+      if (sp.material.map !== tex) {
+        sp.material.map = tex;
+        sp.material.needsUpdate = true;
+      }
+      const y = g.world.surfaceAt(a.x, a.z) + lift;
+      const ppx = this.pxAt(a.x, y, a.z);
+      // the way it points on the screen
+      v0.set(a.x, y, a.z).project(cam);
+      v1.set(a.x + a.dx * 0.6, y, a.z + a.dz * 0.6).project(cam);
+      sp.material.rotation = Math.atan2((v1.y - v0.y) * innerHeight, (v1.x - v0.x) * innerWidth);
+      sp.material.color.setScalar(Math.max(0.45, lk));
+      const hpx = 18;
+      sp.scale.set(hpx * ppx * (tex.userData.w / tex.userData.h), hpx * ppx, 1);
+      sp.position.set(a.x, y, a.z);
+      sp.visible = v0.z < 1;
+    }
+  }
+
   // (round 35) While a town bus is selected: its loop along the streets as a
   // dashed gold line running the way the bus goes, a ring at each stop and
   // each stop's name over it (the next stop's in gold), so the route reads on
@@ -620,9 +752,18 @@ export class BrushCursor {
       this.routeBack.build(Math.max(0.12, 13 * ppx), lift * 0.85);
       this.routeBack.style(this.routeCase, 0.8, this.t);
       this.route.build(Math.max(0.07, 7 * ppx), lift * 0.9);
-      this.route.style(this.routeGold, 1, this.t);
+      // (round 41) the amber line at four fifths of its day brightness at
+      // night and in storms, not the sixth the other outlines fall to
+      const ex = Math.max(1, g.atmosphere?.post?.exposure ?? 1);
+      const lk = Math.max(markerLight(g), 0.8 / ex);
+      this.route.lit = false;
+      this.route.style(this._routeCol.copy(this.routeGold).multiplyScalar(lk), 1, this.t);
       this.routeBack.visible = this.route.visible = true;
-    } else if (this.route) this.routeBack.visible = this.route.visible = false;
+      this._routeArrowsDraw(pts, stops, lift, lk);
+    } else {
+      if (this.route) this.routeBack.visible = this.route.visible = false;
+      for (const a of this.routeArrows) a.visible = false;
+    }
     // (round 41) the loop's box on screen (its line and its stops' names
     // over them, CSS px), read by the town and realm names (labels.js),
     // which dim inside it: a realm's ribbon lay across the loop

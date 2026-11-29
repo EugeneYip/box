@@ -207,6 +207,28 @@ not in a cut, no water within 1.3 tiles, off streets and plots, room for
 its platform on one side); its platform stands on a side with the ground
 for it, or is left out.
 
+Round 41, highway ends, mouths, bridge ends and levees. No highway is laid
+where its deck's width would cover a building, a ruin or a town's plot.
+Each run ends on the near side of the first street it reaches (out into a
+town, else back along the run), a road of a paved town at most 2.5 tiles
+past its paving's edge, never across it; where none lies on its line a
+street of up to four tiles is laid on from the deck's end to the town's
+(`seg.hwAccess`). A run keeps the road's grade (at most 0.12 units of climb
+over it) and is not built when its end is over water, on ground falling
+more than 0.16 across the deck, near or in a bore, or when its end ramp
+would meet the ground short of its last tile; the sim's levels carry the
+ramps. The deck is drawn at five points across; over its last tile each
+lies on the ground, and any the ground stands over is lifted clear. A
+bore's mouth stands only where the ground rises 1.3 times a bore's cover
+over the line (over the arch) within 0.6 tiles; a bridge runs on over its
+bank until the bed is within 0.1 of the ground, bridges short banks between
+spans, and ends on a stone abutment; mouths up to 3.3 tiles across, 1.5
+along and 1.2 in level apart share one headwall. A levee's 3 x 1 plot lies
+along the shore (water along one long side, land along the other, the
+shoreline within about 22 degrees), its pump house's outfall to the water,
+end to end with its town's other levees where it can, its pump house on
+the highest ground under it.
+
 ## Acceptance
 
 - A 600-year Medium run at default speed reaches the Future era in at least

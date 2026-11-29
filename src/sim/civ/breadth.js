@@ -1,7 +1,7 @@
 import { TILE, FLORA, FLORA_INFO, SEA_LEVEL } from '../../world/constants.js';
 import { BUILDING_TYPES } from './catalog.js';
-import { USE, YEAR, ADULT_AGE, clamp } from './util.js';
-import { FOOTPRINT } from '../../core/scale.js';
+import { USE, YEAR, ADULT_AGE, clamp, SPIRAL, spiralCount } from './util.js';
+import { FOOTPRINT, BUILDING } from '../../core/scale.js';
 import { baseCulture } from './cultures.js';
 
 // tinned food relief (_tinnedFood): the wait after want begins, the time
@@ -10,6 +10,9 @@ import { baseCulture } from './cultures.js';
 const RELIEF_WAIT = 30,
   RELIEF_EVERY = 15,
   RELIEF_SHARE = 1.2;
+// (round 41) a levee's row runs within about 22 degrees of the shoreline
+// (the cosine of the angle between the water's pull and the row's normal)
+const LEVEE_SKEW = 0.927;
 // the cannery's own shipment when no sister town has plenty: at least
 // RELIEF_MIN meals, else RELIEF_OWN meals a head (round 29)
 const RELIEF_MIN = 3,
@@ -330,7 +333,7 @@ export const breadth = {
     // biomes
     if (room() && has('qanats') && v.dry && count('qanat') < 1 + v.tier) tryBuild('qanat', near('qanat', 'well'));
     if (room() && has('forestry') && (town || pop >= 24) && count('nursery') === 0) tryBuild('nursery', out('nursery', 4, 6));
-    if (room() && has('levees') && v.lowland && (town || pop >= 24) && count('levee') < (city ? 3 : 2)) tryBuild('levee', () => this._placeByWater(v, 'levee'));
+    if (room() && has('levees') && v.lowland && (town || pop >= 24) && count('levee') < (city ? 3 : 2)) tryBuild('levee', () => this._placeLevee(v));
     if (room() && has('forecasting') && town && count('weatherstation') === 0 && rc('weatherstation') < Math.max(1, Math.ceil(towns / 3))) tryBuild('weatherstation', out('weatherstation', 4, 4));
     if (room() && has('desalination') && v.coastal && (v.dry || town) && count('docks') > 0 && count('desal') === 0 && rc('desal') < Math.max(1, Math.ceil(towns / 2))) tryBuild('desal', () => this._placeDocks(v, 'desal') || this._placeByWater(v, 'desal'));
     if (room() && has('terraforming') && (city || isCap) && count('climatetower') === 0 && rc('climatetower') < 3) tryBuild('climatetower', out('climatetower', 5, 6));
@@ -345,6 +348,105 @@ export const breadth = {
   _anyBreadth(k) {
     for (const t of k.techs) if (BREADTH_TECH.has(t)) return true;
     return false;
+  },
+  // (round 41) A levee's plot (3 x 1) along the shore: a row of dry tiles
+  // with the water along one long side (two of its three tiles at least)
+  // and dry land along the other, where the shoreline itself (the water's
+  // pull over a few tiles round) runs within LEVEE_SKEW of the row, turned
+  // so its pump house's outfall faces the water and its door the land.
+  // A row that carries on a levee already standing end to end, or that has
+  // room along the same straight shore for more, is preferred (round 40
+  // used the water-mill's placer: banks ran out across a beach to the surf
+  // like groynes, or jutted into a river at a slant, at any turn).
+  _placeLevee(v) {
+    const w = this.world;
+    const W = w.w;
+    const cx = Math.floor(v.cx),
+      cz = Math.floor(v.cz);
+    const R = Math.min(SPIRAL[SPIRAL.length - 1][2], v.buildRadius + 8);
+    const n = spiralCount(R);
+    const wet = (x, z) => !w.inBounds(x, z) || w.height[z * W + x] < SEA_LEVEL;
+    const lev = this.buildings.filter((b) => b?.alive !== false && b.type === 'levee');
+    // the water along the long side (sd -1: toward -z or -x) of the row at
+    // (x, z) running along x (hz) or z, and dry land along the other
+    const side = (x, z, hz) => {
+      let a = 0,
+        b = 0;
+      for (let t = 0; t < 3; t++) {
+        const [px, pz] = hz ? [x + t, z] : [x, z + t];
+        if (wet(px, pz)) return 0;
+        const [ax, az, bx, bz] = hz ? [px, pz - 1, px, pz + 1] : [px - 1, pz, px + 1, pz];
+        if (wet(ax, az)) a++;
+        if (wet(bx, bz)) b++;
+      }
+      if (a >= 2 && b === 0) return -1;
+      if (b >= 2 && a === 0) return 1;
+      return 0;
+    };
+    let best = null,
+      bs = -Infinity;
+    for (let k = 0; k < n; k++) {
+      const [dx, dz, d] = SPIRAL[k];
+      if (d < 3) continue;
+      for (const hz of [true, false]) {
+        const x = cx + dx - (hz ? 1 : 0),
+          z = cz + dz - (hz ? 0 : 1);
+        const fw = hz ? 3 : 1,
+          fh = hz ? 1 : 3;
+        const sd = side(x, z, hz);
+        if (!sd) continue;
+        if (!this._footprintOK(x, z, fw, fh, 1.3, false)) continue;
+        // no building round it but another levee end to end with it
+        let gap = false;
+        for (let zz = z - 1; zz <= z + fh && !gap; zz++)
+          for (let xx = x - 1; xx <= x + fw && !gap; xx++) {
+            if ((xx >= x && xx < x + fw && zz >= z && zz < z + fh) || !w.inBounds(xx, zz)) continue;
+            const i = zz * W + xx;
+            if (this.use[i] !== USE.BUILDING) continue;
+            const o = this._bById.get(w.building[i]);
+            const endTile = hz ? zz === z && (xx === x - 1 || xx === x + fw) : xx === x && (zz === z - 1 || zz === z + fh);
+            if (!(o?.type === 'levee' && endTile)) gap = true;
+          }
+        if (gap) continue;
+        // the shoreline's own direction: the pull of the water within 3
+        // tiles of the plot's centre
+        const mx = x + fw / 2,
+          mz = z + fh / 2;
+        let nx = 0,
+          nz = 0;
+        for (let oz = -3; oz <= 3; oz++)
+          for (let ox = -3; ox <= 3; ox++) {
+            const r = Math.hypot(ox, oz);
+            if (!r || r > 3.2) continue;
+            if (wet(Math.floor(mx + ox), Math.floor(mz + oz))) (nx += ox / r), (nz += oz / r);
+          }
+        const nl = Math.hypot(nx, nz);
+        if (nl < 1) continue;
+        const along = (hz ? nz * sd : nx * sd) / nl; // (the pull straight out of the row's water side)
+        if (along < LEVEE_SKEW) continue;
+        const rot = hz ? (sd < 0 ? 0 : 2) : sd < 0 ? 1 : 3;
+        let s = along * 2 - d * 0.06;
+        // end to end with a levee standing on the same shore and turned
+        // the same way
+        for (const o of lev) if (o.rot === rot && (hz ? o.ty === z && (o.tx + 3 === x || x + 3 === o.tx) : o.tx === x && (o.ty + 3 === z || z + 3 === o.ty))) s += 4;
+        // room along the same straight shore for one more at either end
+        for (const e of [-3, 3]) if (side(hz ? x + e : x, hz ? z : z + e, hz) === sd) s += 0.8;
+        if (s > bs) (bs = s), (best = { x, z, rot });
+      }
+    }
+    if (!best) return null;
+    const b = this.addBuilding(v, 'levee', best.x, best.z, best.rot);
+    // its pump house (at the model's +x end, modernModels levee) stands on
+    // the highest ground under it, a little more at most (round 40: sunk
+    // to its eaves where the bank's end ran into a rise)
+    const c = Math.cos(b.rotation),
+      sn = Math.sin(b.rotation);
+    const S = BUILDING.scale;
+    let gp = -Infinity;
+    for (const [ox, oz] of [[1.0, 0], [0.6, 0.36], [1.4, 0.36], [0.6, -0.36], [1.4, -0.36]]) gp = Math.max(gp, w.heightAt(b.x + (ox * c + oz * sn) * S, b.z + (-ox * sn + oz * c) * S));
+    if (gp > b.y) b.y = Math.min(b.y + 0.15, gp);
+    this._connectToRoads?.(v, Math.floor(b.doorX), Math.floor(b.doorZ));
+    return b;
   },
   // breadth buildings of each type a realm has (cached a moment)
   _breadthRealm(K) {

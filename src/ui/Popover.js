@@ -45,6 +45,9 @@ export class Popover {
       this._lpShown = false;
       this._press = null;
       if (!t || !t.dataset.tip) return this.hide();
+      // (round 41) a tap on a tech card opens the card itself in place, with
+      // its full text; a floating tip over it would only repeat that text
+      if (t.classList.contains('ws-techcard')) return this.hide();
       if (t.closest(INTERACTIVE)) {
         this._press = { t: e.timeStamp, x: e.clientX, y: e.clientY, el: t, id: e.pointerId };
         this._lp = setTimeout(() => {
@@ -172,6 +175,13 @@ export class Popover {
       this.el.style.maxWidth = spot.maxW + 'px';
       x = spot.x;
       y = spot.y;
+    } else if (side && t.classList.contains('ws-techcard')) {
+      // (round 41) no room above or below: still in the card's own column,
+      // as low as the dialog allows
+      this.el.style.maxWidth = Math.max(200, Math.round(r.width) - 28) + 'px';
+      const floor = Math.min(innerHeight, t.closest('.ws-modal__body')?.getBoundingClientRect().bottom ?? innerHeight) - 6;
+      x = Math.max(8, Math.min(vw - this.el.offsetWidth - 8, r.left + 14));
+      y = Math.max(ceil, Math.min(floor - this.el.offsetHeight, r.bottom + 9));
     } else if (side && (roomR || roomL)) {
       // (round 29) beside the card first: below it, the tip lay over the next
       // card in the column (Computing, the art being studied)
@@ -265,12 +275,17 @@ export class Popover {
       [cw, ch] = size(colW);
     const cx = Math.max(8, Math.min(vw - cw - 8, r.left + 14)),
       sy = Math.max(ceil, Math.min(floor - sh, r.top));
+    // (round 41) a card's tip stays in its own column, just under the card
+    // (above it only when there is no room below): beside the column it hid
+    // the next column's titles (Combustion Engine's over Rocketry, Rocketry's
+    // over Maglev, Radio's over Container Shipping)
+    const own = t.classList.contains('ws-techcard');
     const spots = [
       { x: cx, y: r.bottom + 9, w: cw, h: ch, maxW: colW, pref: 0 },
-      { x: r.right + 10, y: sy, w: sw, h: sh, maxW: sideW, pref: 1 },
-      { x: cx, y: r.top - 9 - ch, w: cw, h: ch, maxW: colW, pref: 2 },
-      { x: r.left - sw - 10, y: sy, w: sw, h: sh, maxW: sideW, pref: 3 },
-    ];
+      own ? null : { x: r.right + 10, y: sy, w: sw, h: sh, maxW: sideW, pref: 1 },
+      { x: cx, y: r.top - 9 - ch, w: cw, h: ch, maxW: colW, pref: own ? 1 : 2 },
+      own ? null : { x: r.left - sw - 10, y: sy, w: sw, h: sh, maxW: sideW, pref: 3 },
+    ].filter(Boolean);
     let best = null;
     for (const s of spots) {
       if (s.x < 8 || s.x + s.w > vw - 8 || s.y < ceil || s.y + s.h > floor) continue;
