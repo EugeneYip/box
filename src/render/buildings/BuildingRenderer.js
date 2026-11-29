@@ -443,7 +443,7 @@ export class BuildingRenderer {
     this.group = new THREE.Group();
     this.group.name = 'civ-buildings';
     game.scene.add(this.group);
-    this.uniforms = { uTime: { value: 0 }, uNight: { value: 0 }, uSnow: { value: 0 }, uWind: { value: 0.35 }, uEmblems: { value: emblemAtlas() } };
+    this.uniforms = { uTime: { value: 0 }, uNight: { value: 0 }, uLamp: { value: 0 }, uSnow: { value: 0 }, uWind: { value: 0.35 }, uEmblems: { value: emblemAtlas() } };
     this.mat = createBuildingMaterial(this.uniforms); // far-zoom proxies
     this.propMat = withCutaway(createPropMaterial());
     this.arche = new Map();
@@ -2245,6 +2245,12 @@ export class BuildingRenderer {
     // window cells; dusk and dawn still ease
     const jump = Math.abs(night - this.uniforms.uNight.value) > 0.25;
     this.uniforms.uNight.value += (night - this.uniforms.uNight.value) * Math.min(1, dt * 3 + (this._first && !jump ? 0 : 1));
+    // (round 39) lamps, lit windows and the light pools under the lamps come
+    // on as the light fails (env.lamps: by the sun's height, the age and the
+    // weather), or with the night, whichever is first
+    const lamp = Math.max(night, env.lamps ?? 0);
+    const ul = this.uniforms.uLamp;
+    ul.value += (lamp - ul.value) * Math.min(1, dt * 3 + (this._first && Math.abs(lamp - ul.value) <= 0.25 ? 0 : 1));
     this._first = true;
     this.uniforms.uWind.value = env.wind?.strength ?? 0.35;
     // roofs whiten through the winter (and in a snowfall), as the fields do
@@ -2255,7 +2261,7 @@ export class BuildingRenderer {
       const target = Math.max(wint, snowing) * (1 - Math.max(0, (g.age?.mods?.temperature ?? 0) * 2));
       this.uniforms.uSnow.value += (Math.max(0, target) - this.uniforms.uSnow.value) * Math.min(1, dt * 0.5);
     }
-    this.decalMat.opacity = this.uniforms.uNight.value * 0.42;
+    this.decalMat.opacity = this.uniforms.uLamp.value * 0.42;
     this.decals.visible = this._props !== false && this.decalMat.opacity > 0.01;
     const now = g.time.realTime;
     // a jump in time (a fast-forward, the first frame, a new world): what
@@ -2328,7 +2334,7 @@ export class BuildingRenderer {
       }
     }
     this.glow.uniforms.uTime.value = this.t;
-    this.glow.update(this.uniforms.uNight.value, !this._far);
+    this.glow.update(this.uniforms.uLamp.value, !this._far);
     // (null over water: no haze puffs over the sea, lakes or rivers)
     this.plumes.update(this.t, env.wind, day, !this._far && (g.cameraRig?.cur?.dist ?? 60) < 175, g.cameraRig?.cur?.dist ?? 60);
     // (the low factory haze is a far-zoom touch, ~35-90 tiles, faded in

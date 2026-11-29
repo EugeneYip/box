@@ -93,6 +93,7 @@ export class Game {
     this.env = {
       sunDir: new THREE.Vector3(0.5, 0.8, 0.3).normalize(), // direction TO the sun
       daylight: 1, // 0 night .. 1 full day
+      lamps: 0, // 0 by day .. 1 lamps and windows lit (by the light the land gets)
       sunColor: new THREE.Color(1, 0.96, 0.9),
       weather: { type: params.weather || 'clear', intensity: params.weather ? 1 : 0 },
       wind: { x: 0.8, z: 0.35, strength: 0.35 }, // direction (normalised) and 0..1 strength

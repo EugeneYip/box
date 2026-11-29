@@ -12,6 +12,7 @@ const S = PROP.scale;
 // scale (round 24: half the round-14 size), the paved parade square the land's
 const SU = UNIT.scale;
 const MAX = 4800;
+const MAX_LAMPS = 512;
 const NEAR = 95; // tiles from the camera target
 const FAR_CAM = 140; // camera distance beyond which nothing is drawn
 
@@ -86,6 +87,18 @@ export class SquareProps {
     this.mesh.castShadow = false;
     this.mesh.receiveShadow = true;
     parent.add(this.mesh);
+    // (round 39) the lamp heads round the square, lit at dusk and by night
+    // (env.lamps, by the light the land gets); they never lit before
+    this.lampMat = new THREE.MeshStandardMaterial({ color: C.lamp, roughness: 0.7, metalness: 0, emissive: new THREE.Color(1, 0.8, 0.5), emissiveIntensity: 0 });
+    this.lampMesh = new THREE.InstancedMesh(geo, this.lampMat, MAX_LAMPS);
+    this.lampMesh.name = 'units:prop-lamps';
+    this.lampMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.lampMesh.count = 0;
+    this.lampMesh.frustumCulled = false;
+    this.lampMesh.castShadow = false;
+    this.lampMesh.receiveShadow = false;
+    parent.add(this.lampMesh);
+    this.nLamp = 0;
     this._m = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
     this._e = new THREE.Euler();
@@ -109,6 +122,16 @@ export class SquareProps {
     this.mesh.setMatrixAt(this.n, this._m);
     this.mesh.setColorAt(this.n, col);
     this.n++;
+  }
+
+  // a lamp head (its own mesh, lit by env.lamps)
+  _lampBox(x, y, z, rot, ly, sx, sy) {
+    if (this.nLamp >= MAX_LAMPS) return;
+    this._p.set(x, y + ly, z);
+    this._q.setFromEuler(this._e.set(0, rot, 0));
+    this._s.set(sx, sy, sx);
+    this._m.compose(this._p, this._q, this._s);
+    this.lampMesh.setMatrixAt(this.nLamp++, this._m);
   }
 
   _bench(p, y) {
@@ -323,7 +346,7 @@ export class SquareProps {
       // (round 31) about two people tall (it had stood three and a half)
       this._box(x, yy, z, rot, 0, 0, 0, 0.05, 0.03, 0.05, C.iron, 1);
       this._box(x, yy, z, rot, 0, 0, 0, 0.02, 0.31, 0.02, C.iron, 1);
-      this._box(x, yy, z, rot + a, 0, 0.31, 0, 0.055, 0.04, 0.055, C.lamp, 1);
+      this._lampBox(x, yy, z, rot + a, 0.31, 0.055, 0.04);
       this._box(x, yy, z, rot + a, 0, 0.35, 0, 0.07, 0.012, 0.07, C.iron, 1);
     }
     // trees in round stone planters at the square's four corners (a grey
@@ -357,10 +380,13 @@ export class SquareProps {
 
   update() {
     const g = this.game;
+    const lamps = g.env?.lamps ?? 0;
+    this.lampMat.emissiveIntensity = 1.6 * lamps;
     const now = g.time.realTime;
     if (now - this._t < 0.4) return;
     this._t = now;
     this.n = 0;
+    this.nLamp = 0;
     const cam = g.cameraRig?.cur;
     const civ = g.civ;
     const w = g.world;
@@ -368,8 +394,9 @@ export class SquareProps {
       const tx = cam.x ?? cam.tx ?? 0,
         tz = cam.z ?? cam.tz ?? 0;
       const bById = civ._bById;
-      const hr = g.time?.hour ?? 12;
-      const day = hr >= 7 && hr < 19.5;
+      // (round 39) the stalls pack up once the lamps are nearly all lit (by
+      // the light, not the clock: a short day left them out in the dark)
+      const day = lamps < 0.85;
       for (const v of civ.villages || []) {
         if (!v || !v.alive) continue;
         if (Math.abs(v.cx - tx) > NEAR || Math.abs(v.cz - tz) > NEAR) continue;
@@ -406,5 +433,8 @@ export class SquareProps {
     this.mesh.visible = this.n > 0;
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    this.lampMesh.count = this.nLamp;
+    this.lampMesh.visible = this.nLamp > 0;
+    this.lampMesh.instanceMatrix.needsUpdate = true;
   }
 }

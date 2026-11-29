@@ -26,6 +26,7 @@ export function createBuildingMaterial(uniforms, { clip = false, inst = null } =
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = uniforms.uTime;
     sh.uniforms.uNight = uniforms.uNight;
+    sh.uniforms.uLamp = uniforms.uLamp || uniforms.uNight;
     sh.uniforms.uSnow = uniforms.uSnow || { value: 0 };
     if (inst) sh.uniforms.uBInst = inst;
     sh.vertexShader = sh.vertexShader
@@ -76,6 +77,7 @@ vTint = aTint; vGlow = aGlow; vLocal = position; vRoof = aRoof;`,
         `#include <common>
 uniform float uTime;
 uniform float uNight;
+uniform float uLamp;
 uniform float uSnow;
 varying float vTint;
 varying float vGlow;
@@ -180,7 +182,9 @@ if (vRoof.x > 0.5) {
   // each window cell's own random number (a hash, so lit and dark windows
   // scatter instead of running in diagonal stripes)
   float wr = wsHash(vec3(floor(vLocal.x * 4.0 + 0.5) + floor(vLocal.z * 4.0 + 0.5) * 7.0 + 0.37, floor(vLocal.y * 3.0) + 0.61, fract(vState.z * 3.17) * 19.0 + 2.3));
-  float night = uNight * (1.0 - vState.x);
+  // (round 39) lights come on as the light fails (uLamp, at dusk while the
+  // walls still hold the low sun), the walls darken by the night (uNight)
+  float night = max(uNight, uLamp) * (1.0 - vState.x);
   if (vGlow < 1.5) {
     // windows: warm lamplight, or steadier electric light in a powered town.
     // Each window cell is lit or dark on its own (35-60% lit, a share of its

@@ -431,6 +431,20 @@ export class Atmosphere {
       env.sunDir.set(env.sunDir.x * k, 0.035, env.sunDir.z * k);
     }
     env.daylight = M.daylight * (1 - 0.38 * mix.overcast - 0.12 * mix.storm);
+    // (round 39) Street lamps, square lamps and lit windows (env.lamps, 0 by
+    // day .. 1 lit) follow the light the land actually gets: the sun's
+    // direct light by its height, plus the sky's, through the exposure, as
+    // the age and the weather leave them. They followed the daylight left in
+    // the sky, which stays high until the sun is down: in an age of long,
+    // dim nights a town at 17:30 was near black with every lamp off (light
+    // about 0.38 here, against 0.73 for a golden summer 17:30 and 3.2 at
+    // noon). Lamps start at about 0.7 and are all lit by 0.4.
+    {
+      const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+      const key = M.keyIsMoon ? 0 : lum(M.keyColor) * M.keyIntensity * Math.max(0, M.sunDir.y);
+      env.light = (key + lum(M.hemiSky) * M.hemiIntensity) * M.exposure;
+      env.lamps = 1 - smoothstep(0.4, 0.7, env.light);
+    }
     env.night = M.night;
     env.golden = M.golden;
     env.sunColor.copy(M.sunLightColor).multiplyScalar(M.keyIsMoon ? 0 : Math.min(1.1, M.keyIntensity / 3.3));
