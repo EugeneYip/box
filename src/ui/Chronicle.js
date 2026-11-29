@@ -23,7 +23,9 @@ export const FILTERS = [
   { id: 'disaster', name: 'Disasters' },
   { id: 'realm', name: 'Realms' },
   // (round 39) "Towns", not "Settlements": the seventh chip was cut mid-word
-  { id: 'settle', name: 'Towns' },
+  // (round 41) "Villages", the word the top bar's tip and the Favorites
+  // group use for every village, town and city
+  { id: 'settle', name: 'Villages' },
   { id: 'age', name: 'Ages' },
   // (round 29) "Other" held 64 of 73 entries: technology, trade and daily
   // life have filters of their own
@@ -99,6 +101,10 @@ export function classify(n) {
     text = text.slice(lead[0].length);
   }
   text = text.replace(EMOJI, '').replace(/\s{2,}/g, ' ').trim();
+  // (round 41) one-sentence headlines end without a full stop, as nearly
+  // all of them do ("Elderley raises a town hall." stood beside "Stormstad
+  // grows into a town"); a message of several sentences keeps its own
+  if (/[^.]\.$/.test(text) && !/[.!?]\s/.test(text.slice(0, -1))) text = text.slice(0, -1);
   const t = text.toLowerCase();
   let cat = null;
   for (const [re, c, ic] of RULES) {
@@ -202,7 +208,7 @@ export class ChroniclePanel {
         { class: 'ws-side__head' },
         el('span', { class: 'ws-modal__ico', html: uiIcon('chronicle') }),
         el('h2', { class: 'ws-modal__title', text: 'Chronicle' }),
-        this.countEl,
+        // (round 41: no count beside the title; it only repeated "All N")
         el('button', { class: 'ws-iconbtn ws-iconbtn--sm', type: 'button', 'aria-label': 'Close (J)', html: uiIcon('close'), onclick: () => this.toggle(false) }),
       ),
       this.filterBar,
@@ -225,6 +231,10 @@ export class ChroniclePanel {
     const open = force ?? !this.open;
     if (open && this.ui.kingdoms.open) this.ui.kingdoms.toggle(false);
     if (open && this.ui.favPanel?.open) this.ui.favPanel.toggle(false);
+    // (round 41) the chips are put in order once as the panel opens, and
+    // keep it while it stays open: they re-sorted as the counts changed,
+    // so a chip could move from under the cursor
+    if (open && !this.open) this._order = null;
     this.el.classList.toggle('is-open', open);
     this.ui.root.classList.toggle('has-side', open || this.ui.kingdoms.open || !!this.ui.favPanel?.open);
     if (open) this.renderAll();
@@ -284,12 +294,20 @@ export class ChroniclePanel {
   layoutPills() {
     if (!this.open || !this.frows) return;
     const counts = this.counts || {};
-    const order = FILTERS.map((f, i) => [f.id, i])
-      .filter(([id]) => !this.pills.get(id).hidden)
-      .sort((a, b) => (a[0] === 'all' ? -1 : b[0] === 'all' ? 1 : (counts[b[0]] || 0) - (counts[a[0]] || 0) || a[1] - b[1]))
-      .map(([id]) => id);
+    // (the order of all the filters by count, fixed while the panel is open;
+    // a filter that gains its first entry meanwhile joins at the end)
+    if (!this._order)
+      this._order = FILTERS.map((f, i) => [f.id, i])
+        .sort((a, b) => (a[0] === 'all' ? -1 : b[0] === 'all' ? 1 : (counts[b[0]] || 0) - (counts[a[0]] || 0) || a[1] - b[1]))
+        .map(([id]) => id)
+        .filter((id) => id === 'all' || id === this.filter || counts[id]);
+    for (const f of FILTERS) if (!this._order.includes(f.id) && !this.pills.get(f.id).hidden) this._order.push(f.id);
+    const order = this._order.filter((id) => !this.pills.get(id).hidden);
     const box = this.pillRow.clientWidth;
-    const maxRows = innerHeight > 500 ? this.frows.length : 1;
+    // (round 41) phones, upright as on their side: one row that scrolls
+    // sideways (three rows of chips on an upright phone took 140 px, as
+    // much as the list under them)
+    const maxRows = innerHeight > 500 && innerWidth > 720 ? this.frows.length : 1;
     const key = `${order.join(',')}|${order.map((id) => String(counts[id] || 0).length).join('')}|${box}|${maxRows}`;
     if (key === this._pillKey) return;
     this._pillKey = key;

@@ -145,49 +145,67 @@ export function techPanel(ui, kingdomId) {
         // of what the art brings, else its description (its branch, state and
         // needs are on the card; the four-part tip over Combustion Engine hid
         // the Electricity card above it)
-        col.append(
+        const tip = ul.length > 1 ? `Also ${got ? 'brought' : 'brings'}: ${ul.slice(1).join('; ')}` : t.description || null;
+        const word = got ? 'Brought' : 'Brings';
+        // (round 41) a click or tap on the card opens it in place: the whole
+        // list of what it brings and its description, wrapped, nothing cut (a
+        // tap on a phone showed nothing, and a single long unlock such as
+        // Steam Power's could not be read at all); "and N more" (or "more" on
+        // touch) does the same and says "less" while open
+        const desc = ul.length && t.description ? el('small', { class: 'ws-techcard__desc', text: t.description, hidden: true }) : null;
+        const moreBtn = more || desc ? el('button', { class: 'ws-techcard__more' + (more ? '' : ' is-touchonly'), type: 'button', 'aria-expanded': 'false', text: more || ' more' }) : null;
+        const card = el(
+          'div',
+          { class: 'ws-techcard' + (t.side ? ' is-side' : '') + (got ? ' is-learned' : now ? ' is-now' : ready ? ' is-ready' : ' is-locked'), 'data-tip': tip, tabindex: '0', 'aria-expanded': 'false' },
+          el('span', { class: 'ws-techcard__state', html: uiIcon(got ? 'good' : now ? 'sparkle' : ready ? 'chev-right' : 'shield') }),
           el(
-            'div',
-            { class: 'ws-techcard' + (t.side ? ' is-side' : '') + (got ? ' is-learned' : now ? ' is-now' : ready ? ' is-ready' : ' is-locked'), 'data-tip': ul.length > 1 ? `Also ${got ? 'brought' : 'brings'}: ${ul.slice(1).join('; ')}` : t.description || null },
-            el('span', { class: 'ws-techcard__state', html: uiIcon(got ? 'good' : now ? 'sparkle' : ready ? 'chev-right' : 'shield') }),
-            el(
-              'span',
-              { class: 'ws-techcard__txt' },
-              // name, and for a locked card what is still missing, on one line
-              el('span', { class: 'ws-techcard__head' }, el('b', { text: t.name || prettyId(t.id) }), t.side ? el('i', { class: `ws-techcard__branch is-${t.branch || 'x'}`, text: BRANCH_NAME[t.branch] || prettyId(t.branch || '') }) : null, !got && !ready && missing.length ? el('em', { class: 'ws-techcard__needs', text: `needs ${missing.join(', ')}` }) : null),
-              // what it brought (learned) or brings: the item may be cut short, "and N more" never is
-              // ("and N more" opens the whole list in place)
-              ul.length
-                ? el(
-                    'small',
-                    { class: 'ws-techcard__brings' },
-                    el('span', { class: 'ws-techcard__item', text: `${got ? 'Brought' : 'Brings'}: ${ul[0]}` }),
-                    more
-                      ? el('button', {
-                          class: 'ws-techcard__more',
-                          type: 'button',
-                          'aria-expanded': 'false',
-                          text: more,
-                          onclick: (ev) => {
-                            ev.stopPropagation();
-                            const b = ev.currentTarget;
-                            const box = b.parentElement;
-                            const open = !box.classList.contains('is-open');
-                            box.classList.toggle('is-open', open);
-                            box.querySelector('.ws-techcard__item').textContent = `${got ? 'Brought' : 'Brings'}: ${open ? ul.join('; ') : ul[0]}`;
-                            b.textContent = open ? ' less' : more;
-                            b.setAttribute('aria-expanded', open ? 'true' : 'false');
-                          },
-                        })
-                      : null,
-                  )
-                : t.description
-                  ? el('small', { text: t.description })
-                  : null,
-            ),
-            now && nowPct != null ? el('span', { class: 'ws-meter' }, el('i', { style: `width:${(nowPct * 100).toFixed(1)}%` })) : null,
+            'span',
+            { class: 'ws-techcard__txt' },
+            // name, and for a locked card what is still missing, on one line
+            el('span', { class: 'ws-techcard__head' }, el('b', { text: t.name || prettyId(t.id) }), t.side ? el('i', { class: `ws-techcard__branch is-${t.branch || 'x'}`, text: BRANCH_NAME[t.branch] || prettyId(t.branch || '') }) : null, !got && !ready && missing.length ? el('em', { class: 'ws-techcard__needs', text: `needs ${missing.join(', ')}` }) : null),
+            // what it brought (learned) or brings: the item may be cut short, "and N more" never is
+            ul.length ? el('small', { class: 'ws-techcard__brings' }, el('span', { class: 'ws-techcard__item', text: `${word}: ${ul[0]}` }), moreBtn) : t.description ? el('small', { class: 'ws-techcard__only', text: t.description }) : null,
+            desc,
           ),
+          now && nowPct != null ? el('span', { class: 'ws-meter' }, el('i', { style: `width:${(nowPct * 100).toFixed(1)}%` })) : null,
         );
+        const setOpen = (open) => {
+          card.classList.toggle('is-open', open);
+          card.setAttribute('aria-expanded', open ? 'true' : 'false');
+          const box = card.querySelector('.ws-techcard__brings');
+          if (box) {
+            box.classList.toggle('is-open', open);
+            box.querySelector('.ws-techcard__item').textContent = `${word}: ${open ? ul.join('; ') : ul[0]}`;
+          }
+          if (desc) desc.hidden = !open;
+          if (moreBtn) {
+            moreBtn.textContent = open ? ' less' : more || ' more';
+            moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+          }
+          // an open card already shows everything its tip would say
+          if (open) {
+            card.removeAttribute('data-tip');
+            if (ui.popover?.target === card) ui.popover.hide();
+          } else if (tip) card.setAttribute('data-tip', tip);
+        };
+        const toggle = () => setOpen(!card.classList.contains('is-open'));
+        if (moreBtn)
+          moreBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            toggle();
+          });
+        card.addEventListener('click', (ev) => {
+          if (ev.target.closest('button')) return;
+          // selecting text inside the card is not a click on it
+          if (String(globalThis.getSelection?.() || '').length) return;
+          toggle();
+        });
+        card.addEventListener('keydown', (ev) => {
+          if (ev.target !== card || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+          ev.preventDefault();
+          toggle();
+        });
+        col.append(card);
       }
       grid.append(col);
     }
