@@ -2491,7 +2491,9 @@ export function buildArchetype(type, style, level, era = 1, variant = 0, gilded 
   if (def?.modern) {
     if (!modernModel(g, def.kind || type, style, level, era, variant)) modernFallback(g, modernPalette(style, era), def, level);
     // a levelled platform under the whole plot keeps big sites grounded on slopes
-    info = { base: { x: 0, z: 0, w: (def.dw ?? def.w) * 0.9, d: (def.dh ?? def.h) * 0.9 } };
+    // (round 39: not under a levee, whose bank runs down into the water: a
+    // pale slab lay over the shallows under it)
+    if ((def.kind || type) !== 'levee') info = { base: { x: 0, z: 0, w: (def.dw ?? def.w) * 0.9, d: (def.dh ?? def.h) * 0.9 } };
   } else if (era === 4 && type === 'house') info = industrialHouse(g, K, style, level) || {};
   else if (era >= 5 && type === 'house') info = eraHouse(g, K, style, level, era, variant) || {};
   else if (era >= 5 && type === 'hall') info = eraHall(g, K, style, level, era) || {};
