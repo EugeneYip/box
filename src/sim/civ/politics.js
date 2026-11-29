@@ -234,10 +234,26 @@ export const politics = {
     const r = this.relations.get(relKey(a, b));
     return !!(r && r.ally);
   },
+  // (round 39) each realm's foes are listed once until a war starts or ends
+  // (_warChanged): every person's errand asks whether their realm is at war,
+  // and each answer walked the whole table of relations. The list returned is
+  // shared: callers read it and never change it.
   enemiesOf(k) {
-    const out = [];
+    let C = this._enemies;
+    if (!C || this._enemiesV !== this._warV || this._enemiesR !== this.relations) {
+      C = this._enemies = new Map();
+      this._enemiesV = this._warV;
+      this._enemiesR = this.relations;
+    }
+    let out = C.get(k);
+    if (out) return out;
+    out = [];
     for (const r of this.relations.values()) if (r.war && (r.a === k || r.b === k)) out.push(r.a === k ? r.b : r.a);
+    C.set(k, out);
     return out;
+  },
+  _warChanged() {
+    this._warV = (this._warV || 0) + 1;
   },
   warCount(k) {
     return this.enemiesOf(k).length;
@@ -565,6 +581,7 @@ export const politics = {
         this.relations.delete(key);
       }
     }
+    this._warChanged();
     for (const a of this.armies) if (a.kingdom === k.id) this._disbandArmy(a);
     const cap = this.villages[k.capital];
     // (a crown joined to another in union has not fallen: the union is announced)
@@ -833,6 +850,7 @@ export const politics = {
     const r = this.rel(a, b);
     if (r.war) return false;
     r.war = true;
+    this._warChanged();
     r.ally = false;
     r.warSince = this.game.time.total;
     r.sieged = false;
@@ -866,6 +884,7 @@ export const politics = {
           const rr = this.rel(k.id, a);
           if (!rr.war) {
             rr.war = true;
+            this._warChanged();
             rr.ally = false;
             rr.warSince = this.game.time.total;
             rr.reason = 'alliance';
@@ -886,6 +905,7 @@ export const politics = {
     const r = this.relations.get(relKey(a, b));
     if (!r || !r.war) return false;
     r.war = false;
+    this._warChanged();
     const A = this.kingdoms[a],
       B = this.kingdoms[b];
     // a small realm beaten (a town lost), set upon by a greater one, or risen

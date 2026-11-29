@@ -590,6 +590,11 @@ export class Units {
     u._celeSeen = null;
     u._brigade = 0;
     u._space = 0;
+    // (round 39) the idler's next look for the sidewalk (_think, round 37):
+    // set only once a person first stood idle, it split the people into two
+    // object shapes, and every property read in the per-tick loop slowed
+    // (the unit tick took a third longer for the same work)
+    u._kerbT = 0;
     // (round 31) fields other passes add part-way through a life (a bed, a
     // school day, a stall at the dock, an off-duty errand, a death), left
     // undefined until then, so a creature keeps the shape it was born with
@@ -610,6 +615,10 @@ export class Units {
     u.deathTime = undefined;
     u.deathCause = undefined;
     u._parentLogged = undefined;
+    // (round 39) a hero's title and the blessings counted are set late in a
+    // life too (depth.js levelTitle, bless)
+    u.title = undefined;
+    u.blessCount = undefined;
     if (def.habitat === 'air') {
       u.alt = opts.alt ?? 6;
       u.altGoal = u.alt;
@@ -1218,7 +1227,7 @@ export class Units {
         const cell = this._cells[cz * this._gw + cx];
         for (let i = 0; i < cell.length && n < 10; i++) {
           const o = cell[i];
-          if (o === u || !o.alive) continue;
+          if (o === u || !o.alive || o._hid) continue;
           if ((o.def.habitat === 'air') !== (u.def.habitat === 'air')) continue;
           const dx = x - o.x,
             dz = z - o.z;
@@ -2350,6 +2359,9 @@ export class Units {
       const fd2 = fdx0 * fdx0 + fdz0 * fdz0;
       let lod = 0;
       if (!u.combat && (overview || fd2 > lr2) && def.habitat !== 'air' && !BRAIN_TICKS[def.brain]) lod = far8 && fd2 > far8d2 ? 3 : overview || fd2 > lr2 * 4 ? 2 : 1;
+      // (round 39) one out of sight (at school, indoors at an errand, in the
+      // privy) updates every fourth tick wherever the camera is
+      if (lod < 2 && u._hid && !u.combat && !BRAIN_TICKS[def.brain]) lod = 2;
       if (lod && (slot & ((1 << lod) - 1)) !== 0 && u.thinkT > 0.05) {
         u.anim += dt * (u.moving ? 1 : 0.35);
         // its last stride is shown in even steps, one a tick, so a distant
@@ -2496,8 +2508,13 @@ export class Units {
         if (!u.alive) continue;
       }
       // personal space: less often the farther away (the overview LOD most rarely)
+      // (round 39) none for one out of sight (at school, indoors at an errand,
+      // in the privy): a class of pupils stood in one heap at the school's
+      // door, pushing one another about all through the school day
       const sepEvery = (lod >= 2 ? 4 << lod : u._far ? 8 : 4) * (u.moving || u.target ? 1 : 2);
-      if (slot % sepEvery === 0) this._separate(u);
+      if (u._hid) {
+        if (u.sepx !== 0 || u.sepz !== 0) u.sepx = u.sepz = 0;
+      } else if (slot % sepEvery === 0) this._separate(u);
       // ---- locomotion
       // distant creatures out of a fight step every other tick (twice as far)
       if (def.habitat === 'air') {

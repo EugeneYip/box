@@ -190,6 +190,7 @@ export class Civilization {
     this.armies.length = 0;
     this.expeditions.length = 0;
     this.relations.clear();
+    this._warChanged();
     this._jobQ = null;
     this.__walkCost = null;
     this.__roadCost = null;

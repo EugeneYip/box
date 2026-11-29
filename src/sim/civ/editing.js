@@ -162,6 +162,7 @@ export const editing = {
         if (!this.declareWar(aId, bId, 'god', true)) {
           // even the world laws bow to a god's decree
           r.war = true;
+          this._warChanged?.();
           r.warSince = now;
           r.reason = 'god';
           r.attacker = aId;
