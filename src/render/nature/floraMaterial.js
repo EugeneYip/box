@@ -416,8 +416,11 @@ if (abs(fMat - 11.0) < 0.5) {
 // bushes and the foot of trunks. It fades with height above the ground, is
 // weaker on bark and a little desaturated, so trunks are touched by the pool
 // rather than lit up in its colour.
+// (round 41) and only close in, where the caps themselves show: from mid
+// zoom the lit grass round a grove was a hard-edged teal or amber patch, and
+// its pool a large halo with no light in it
 if (vFGlow.x > 0.01 && uFungiGlow > 0.001) {
-  float night = clamp(1.0 - uDaylight * 1.2, 0.0, 1.0);
+  float night = clamp(1.0 - uDaylight * 1.2, 0.0, 1.0) * (1.0 - smoothstep(12.0, 24.0, distance(vFWorld, cameraPosition)));
   float low = 1.0 - smoothstep(0.12, 1.0, vFHgt);
   float onWood = 1.0 - 0.6 * (1.0 - step(0.5, abs(fMat - 0.0)));
   vec3 gl = mix(fGlowPal(vFGlow.y), vec3(0.75), 0.25);
@@ -485,8 +488,9 @@ export function createDecalMaterials(shared) {
         wp.y = groundAt(wp.xz, o.y) + 0.06;
         ivec2 t = clamp(ivec2(floor(o.xz)), ivec2(0), ivec2(uWorldSize) - 1);
         vCol = fGlowPal(texelFetch(uOcc, t, 0).a);
-        // pools shrink to faint glints with distance (no bokeh blobs at mid zoom)
-        vNear = 1.0 - smoothstep(16.0, 40.0, distance(o, cameraPosition));
+        // pools shrink to faint glints with distance (no bokeh blobs at mid
+        // zoom; round 41: gone by 24, where a pool read as a sourceless halo)
+        vNear = 1.0 - smoothstep(12.0, 24.0, distance(o, cameraPosition));
         vPh = fHash(o.xz) * 40.0;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
