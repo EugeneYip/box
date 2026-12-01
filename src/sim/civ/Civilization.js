@@ -46,6 +46,8 @@ const VILLAGE_MAX_POP = 64; // legacy reference size (a town)
 // (round 37) milliseconds of town planning on any one tick (at least one
 // town plans, and more when planning has cost more of late: see tick)
 const PLAN_MS = 3;
+// (round 43) a rail survey's slice of a tick (_realmJobs)
+const RAIL_MS = 3;
 // (round 37) milliseconds of a territory refresh on any one tick
 const TERR_SLICE_MS = 2.5;
 const TERR_DX = [1, -1, 0, 0, 1, 1, -1, -1];
@@ -798,7 +800,7 @@ export class Civilization {
       planMs = performance.now() - t0;
     }
     this._planAvg = (this._planAvg || 0) * 0.97 + planMs * 0.03;
-    if (this._jobQ?.length) this._realmJobs();
+    if (this._railRun || this._jobQ?.length) this._realmJobs();
     const T = this._timers;
     if ((T.b += step) >= (coarse ? 1 : 0.5)) {
       this._buildingsTick(T.b);
@@ -901,12 +903,34 @@ export class Civilization {
     for (const j of q) if (j.type === type && j.k === k.id) return;
     q.push({ type, k: k.id });
   }
+  // (round 43) A survey that lays a network still cost up to 80 ms after
+  // Year 600, in one tick (its trial build tries each branch with up to
+  // eight grid searches). It now runs as a generator (modern.js
+  // _surveyRailG) for RAIL_MS a tick, taking up where it stopped on the
+  // next, one at a time; the jobs behind it wait their turn as before. A
+  // tick that has time left over takes the next jobs in the queue.
   _realmJobs() {
-    const j = this._jobQ.shift();
-    const k = this.kingdoms[j.k];
-    if (!k?.alive || !k.villages?.length || !k.techs?.has(j.type === 'rail' ? 'railways' : 'electricity')) return;
-    if (j.type === 'rail') this._surveyRail(k);
-    else this._powerGrid(k);
+    const t0 = performance.now();
+    // (globalThis.__railSliceOff: one job a tick, run to its end, as before)
+    const whole = !!globalThis.__railSliceOff;
+    const budget = whole ? Infinity : RAIL_MS;
+    for (let first = true; ; first = false) {
+      const R = this._railRun;
+      if (R) {
+        let r;
+        do r = R.gen.next();
+        while (!r.done && performance.now() - t0 < budget);
+        if (!r.done) return;
+        this._railRun = null;
+        continue;
+      }
+      if (!this._jobQ?.length || (!first && (whole || performance.now() - t0 >= budget))) return;
+      const j = this._jobQ.shift();
+      const k = this.kingdoms[j.k];
+      if (!k?.alive || !k.villages?.length || !k.techs?.has(j.type === 'rail' ? 'railways' : 'electricity')) continue;
+      if (j.type === 'rail') this._railRun = { gen: this._surveyRailG(k), k: k.id };
+      else this._powerGrid(k);
+    }
   }
 
   _updateVillageDerived(v) {
