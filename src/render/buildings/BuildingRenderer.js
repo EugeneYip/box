@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { craneGeometry } from './archetypes.js';
-import { buildArchetype, foundation, scaffold, ruin, wallPost, wallArm, lampPost, streetLamp, bastionGeometry, frameFor, materialPile, proxyGeometry, PAL, WALL_H } from './archetypes.js';
+import { buildArchetype, foundation, scaffold, ruin, wallPost, wallArm, lampPost, streetLamp, floodLamp, bastionGeometry, frameFor, materialPile, proxyGeometry, PAL, WALL_H } from './archetypes.js';
 import { Labels } from './labels.js';
 import { createBuildingMaterial, createBuildingDepthMaterial, createCutawayDepthMaterial, createPropMaterial, withCutaway, INST_TEXELS, CUT_SHARE } from './material.js';
 import { CAM_CUT } from '../../core/CameraRig.js';
@@ -610,8 +610,10 @@ export class BuildingRenderer {
     }
     this.bladeGeo.set('turbine', turbineBladesGeometry());
     // ground glow under lanterns & doors at night
+    // (round 43: warm white, from an orange 0xffb060 that the warm ages'
+    // grade turned into red-orange embers on the grass)
     const dgeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-    this.decalMat = new THREE.MeshBasicMaterial({ map: glowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: 0xffb060, opacity: 0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
+    this.decalMat = new THREE.MeshBasicMaterial({ map: glowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: 0xffe8c8, opacity: 0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
     this.decals = new THREE.InstancedMesh(dgeo, this.decalMat, 256);
     this.decals.count = 0;
     this.decals.renderOrder = 3;
@@ -717,6 +719,9 @@ export class BuildingRenderer {
     } else if (kind === 'lamppost') {
       const l = lampPost();
       a = { geo: l.geo, anchors: l.anchors, maxY: 0.8 };
+    } else if (kind === 'floodlamp') {
+      const l = floodLamp();
+      a = { geo: l.geo, anchors: l.anchors, maxY: 0.2 };
     } else if (kind === 'bastion') a = { geo: bastionGeometry(p1), anchors: null, maxY: 0.7 };
     else a = buildArchetype(kind, p1, +p2, p3 == null ? 1 : parseInt(p3, 10), p4 == null ? 0 : +p4, p3 != null && p3.endsWith('g'), p5 === 'h');
     this.arche.set(key, a);
@@ -1226,8 +1231,10 @@ export class BuildingRenderer {
         for (const sx of [-1, 1]) {
           const p = this._p.set(sx * dw * 0.42, 0, dh * 0.5).applyMatrix4(M);
           const gy = world.heightAt(p.x, p.z);
-          decals.push([p.x, gy, p.z, 0.55 * BS]);
+          decals.push([p.x, gy, p.z, 0.42 * BS]);
           rec.lights.push(p.x, gy + 0.08, p.z, 0.45);
+          // (round 43) the floodlight itself, facing the walls, over its pool
+          push('floodlamp', false, this._m2.makeRotationY((b.rotation || 0) + Math.PI).scale(_bS).setPosition(p.x, gy, p.z), null);
         }
       }
     }
@@ -1294,11 +1301,11 @@ export class BuildingRenderer {
       const lm = this._m2.makeRotationY(Math.atan2(-oz, ox) + Math.PI).scale(this._s.set(ls, ls, ls)).setPosition(x, gy, z);
       if (lit) {
         this._put(vr, 'streetlamp', false, lm, col, null);
-        vr.decals.push([x - ox * 0.75 * (LS / PS), gy, z - oz * 0.75 * (LS / PS), 0.6 * PS]);
+        vr.decals.push([x - ox * 0.75 * (LS / PS), gy, z - oz * 0.75 * (LS / PS), 0.45 * PS]); // (round 43: pools a quarter smaller)
         vr.lights.push(x - ox * 0.75 * LS, gy + 1.08 * LS, z - oz * 0.75 * LS, 0.75);
       } else {
         this._put(vr, 'lamppost', false, lm, col, null);
-        vr.decals.push([x - ox * 0.4 * (LP / PS), gy, z - oz * 0.4 * (LP / PS), 0.5 * PS]);
+        vr.decals.push([x - ox * 0.4 * (LP / PS), gy, z - oz * 0.4 * (LP / PS), 0.38 * PS]);
       }
     }
     if (vr.decals.length || vr.lights.length) this._anchorsDirty = true;
@@ -1617,7 +1624,8 @@ export class BuildingRenderer {
       const ti = tz * world.w + tx;
       if (world.height[ti] < SEA_LEVEL + 0.05 || world.type[ti] === TILE.FARMLAND) continue;
       if (world.slopeAt(tx, tz) > 0.5) continue;
-      rec.decals.push([p.x, world.heightAt(p.x, p.z), p.z, Math.min(0.75, (c.r || 1) * 0.5) * BS]);
+      // (round 43) a smaller pool, under its lamp (GeoBuilder._lampPools)
+      rec.decals.push([p.x, world.heightAt(p.x, p.z), p.z, Math.min(0.55, (c.r || 1) * 0.36) * BS]);
     }
   }
 
@@ -2279,6 +2287,17 @@ export class BuildingRenderer {
       this.uniforms.uSnow.value += (Math.max(0, target) - this.uniforms.uSnow.value) * Math.min(1, dt * 0.5);
     }
     this.decalMat.opacity = this.uniforms.uLamp.value * 0.42;
+    // (round 43) power lines darken with the land: their flat grey, unlit and
+    // brightened by the night's exposure, ran across the dark land as white
+    // laser beams
+    {
+      const wm = this.infra?.wireMat;
+      if (wm) {
+        const k = 0.22 + 0.78 * THREE.MathUtils.smoothstep(day, 0.05, 0.6);
+        wm.color.setHex(0x4a4e54).multiplyScalar(k);
+        wm.opacity = 0.35 + 0.2 * k;
+      }
+    }
     this.decals.visible = this._props !== false && this.decalMat.opacity > 0.01;
     const now = g.time.realTime;
     // a jump in time (a fast-forward, the first frame, a new world): what

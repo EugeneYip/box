@@ -447,6 +447,10 @@ export class Vegetation {
         const h0 = world.height[i];
         // small plants never render on cliff faces
         if ((f === FLORA.FLOWERS || f === FLORA.MUSHROOM) && world.slopeAt(tx, ty) > 1.15) continue;
+        // (round 43) crop rows only on tilled ground and never up a steep
+        // face: they stood out from cliff sides as fat green tubes, and on
+        // tiles past the field's fence
+        if (f === FLORA.WHEAT && (world.type[i] !== TILE.FARMLAND || world.slopeAt(tx, ty) > 0.45)) continue;
         if (h0 < SEA_LEVEL - (f === FLORA.REEDS ? 0.7 : f === FLORA.BOULDER || f === FLORA.ROCK_SMALL ? 1.2 : 0.15)) continue;
         const cfg = model.cfg;
         const v = this.variantOf(tx, ty, f);
@@ -475,7 +479,9 @@ export class Vegetation {
         if (aoR || (f === FLORA.MUSHROOM && v === 4)) {
           const ground = world.heightAt(ox, oz);
           if (aoR) aoTmp.push(ox, ground + 0.035, oz, aoR * SIZE_K[f] * (0.9 + hash2(tx, ty, 5) * 0.25));
-          if (f === FLORA.MUSHROOM && v === 4) glowTmp.push(ox, ground + 0.05, oz, 3.4);
+          // (round 43: a pool about 1.6 tiles across, from 3.4: at 9 tiles a
+          // grove was a teal fog ball about four tiles wide round two caps)
+          if (f === FLORA.MUSHROOM && v === 4) glowTmp.push(ox, ground + 0.05, oz, 1.6);
         }
         this.tintInstance(tx, ty, f, s.cols, s.n * 3);
         s.n++;
@@ -1021,8 +1027,9 @@ export class Vegetation {
             if (x < 0 || y < 0 || x >= W || y >= H) continue;
             const g = src[y * W + x];
             if (!g) continue;
-            // reach matches the glow pool decal (radius ~1.7 tiles) plus a soft rim
-            const k = Math.max(0, 1 - Math.hypot(dx, dy) / 2.4);
+            // reach matches the glow pool decal (radius ~0.8 tiles; round 43,
+            // from 1.7) plus a soft rim
+            const k = Math.max(0, 1 - Math.hypot(dx, dy) / 1.6);
             if (k * k > best) (best = k * k), (hue = g - 1);
           }
         const o = (ty * W + tx) * 4;

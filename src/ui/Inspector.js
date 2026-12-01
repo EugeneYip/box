@@ -1694,14 +1694,27 @@ export class Inspector {
     const lab = pin.firstChild;
     const lw = lab.offsetWidth || 60;
     const half = Math.max(10, lw / 2) + 4;
-    let dx = 0;
+    let dx = 0,
+      dy = 0;
     if (label) {
-      const tagAt = (o) => ({ l: x + o - half, r: x + o + half, t: sy - 42, b: sy - 15 });
+      const tagAt = (o, v = 0) => ({ l: x + o - half, r: x + o + half, t: sy - 42 + v, b: sy - 15 + v });
       if (over(tagAt(0))) {
         label = false;
-        for (const o of [half, -half, 2 * half, -2 * half])
-          if (x + o - half > 8 && x + o + half < innerWidth - 8 && !over(tagAt(o))) {
+        // (round 43) or beside the marker, level with it: a selected bus
+        // under the age chip or a news card lost its name tag and showed a
+        // bare caret among its route's stop names (E07c)
+        const side = half + 10;
+        for (const [o, v] of [
+          [half, 0],
+          [-half, 0],
+          [2 * half, 0],
+          [-2 * half, 0],
+          [side, 24],
+          [-side, 24],
+        ])
+          if (x + o - half > 8 && x + o + half < innerWidth - 8 && !over(tagAt(o, v))) {
             dx = o;
+            dy = v;
             label = true;
             break;
           }
@@ -1709,7 +1722,7 @@ export class Inspector {
     }
     pin.style.transform = `translate(${x.toFixed(1)}px, ${sy.toFixed(1)}px)`;
     const shift = Math.max(8, Math.min(innerWidth - 8 - lw, x + dx - lw / 2)) - (x - lw / 2);
-    lab.style.transform = `translateX(calc(-50% + ${shift.toFixed(0)}px))`;
+    lab.style.transform = `translate(calc(-50% + ${shift.toFixed(0)}px), ${dy}px)`;
     pin.classList.add('is-shown');
     pin.classList.toggle('has-label', label);
   }

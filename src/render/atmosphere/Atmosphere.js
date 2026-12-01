@@ -442,7 +442,9 @@ export class Atmosphere {
     {
       const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
       const key = M.keyIsMoon ? 0 : lum(M.keyColor) * M.keyIntensity * Math.max(0, M.sunDir.y);
-      env.light = (key + lum(M.hemiSky) * M.hemiIntensity) * M.exposure;
+      // (round 43: without the night's fill floor and a storm's daytime lift,
+      // SkyModel.lampK, so the lamps come on as before)
+      env.light = ((key + lum(M.hemiSky) * M.hemiIntensity) * M.exposure) / (M.lampK || 1);
       env.lamps = 1 - smoothstep(0.4, 0.7, env.light);
       // (round 41) How many of the windows the night lights may light now
       // (1 = all of them): in a storm or under heavy cloud by day the

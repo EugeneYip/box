@@ -248,9 +248,12 @@ export function glowTexture() {
   c.width = c.height = 64;
   const x = c.getContext('2d');
   const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
-  gr.addColorStop(0, 'rgba(255,210,140,1)');
-  gr.addColorStop(0.35, 'rgba(255,160,70,0.45)');
-  gr.addColorStop(1, 'rgba(255,120,40,0)');
+  // (round 43) warm white with a tighter falloff, from orange to red at the
+  // rim: the pools read as saturated ember discs
+  gr.addColorStop(0, 'rgba(255,236,204,1)');
+  gr.addColorStop(0.3, 'rgba(255,216,164,0.5)');
+  gr.addColorStop(0.65, 'rgba(255,196,130,0.12)');
+  gr.addColorStop(1, 'rgba(255,180,110,0)');
   x.fillStyle = gr;
   x.fillRect(0, 0, 64, 64);
   _glowTex = new THREE.CanvasTexture(c);

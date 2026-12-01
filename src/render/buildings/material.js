@@ -217,7 +217,9 @@ if (vRoof.x > 0.5) {
     // (round 41) a dark day (uWin under 1: a storm at noon) lights about a
     // quarter of the windows, never the night's whole town
     share = mix(mix(0.8, 0.4, smoothstep(1.3, 2.6, vLocal.y)), share, powered);
-    share = min(share * mix(0.6, 1.0, uWin), mix(0.3, 1.0, uWin));
+    // (round 43: about a fifth, and dimmer, at any hour of a dark day: a
+    // storm at 15:00 still read as a lit town at night, tower on tower)
+    share = min(share * mix(0.45, 1.0, uWin), mix(0.2, 1.0, uWin));
     float lit = step(1.0 - share, wr);
     float fy = fract(vLocal.y * 3.0);
     float fa = fract((vLocal.x + vLocal.z) * 4.0 + 0.5);
@@ -227,14 +229,14 @@ if (vRoof.x > 0.5) {
     vec3 wc = mix(vec3(1.0, 0.6, 0.26), mix(vec3(1.0, 0.8, 0.52), vec3(0.72, 0.86, 1.0), cool), powered);
     // (round 35: no glow by day; a faint warm floor on every window cell
     // read, on the shaded side of a dark tower, as lit windows at 11:00)
-    totalEmissiveRadiance += vGlow * wc * night * (mix(1.4, 1.0, powered) * lit * pane * flick + 0.02);
+    totalEmissiveRadiance += vGlow * wc * night * mix(0.65, 1.0, uWin) * (mix(1.4, 1.0, powered) * lit * pane * flick + 0.02);
   } else if (vGlow < 2.5) {
     // a red beacon blinking on a mast or tower
     float blink = step(0.55, fract(uTime * 0.7 + vState.z * 3.0));
     totalEmissiveRadiance += vec3(1.0, 0.12, 0.06) * (0.25 + (0.6 + night * 5.0) * blink);
   } else if (vGlow < 3.5) {
     // screens behind the glass: cool blue-white, each window its own
-    float lit = step(1.0 - 0.38 * mix(0.6, 1.0, uWin), wr);
+    float lit = step(1.0 - 0.38 * mix(0.45, 1.0, uWin), wr);
     float sc = 0.8 + 0.2 * sin(uTime * 1.3 + wid * 2.1);
     totalEmissiveRadiance += vec3(0.5, 0.78, 1.0) * night * (1.3 * sc + 0.08) * lit;
   } else if (vGlow < 4.5) {

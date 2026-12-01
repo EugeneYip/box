@@ -636,9 +636,14 @@ export class BrushCursor {
   }
 
   // (round 41) Arrows along a bus route [x, z, ...] (closed, in the order the
-  // bus drives it): about every three tiles, clear of the stops, one way
-  // where the bus runs a street one way and both ways where it runs it out
-  // and back (each such stretch gets one double arrow, not two)
+  // bus drives it), one way where the bus runs a street one way and both ways
+  // where it runs it out and back.
+  // (round 43) One arrow per about three tiles of street, at the middle of
+  // each straight run (or evenly along a long one), the longest runs first,
+  // none within 2.6 tiles of another or 1.1 of a stop, so a stretch the bus
+  // drives twice gets its arrows once. Every short piece of the path carried
+  // its own arrow before, and where branches out and back overlapped the
+  // route read as a tangled chain of double arrows.
   _routeArrowsAt(pts, stops) {
     const n = pts.length / 2;
     const key = (x, z) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
@@ -652,10 +657,10 @@ export class BrushCursor {
       const k = ek(ka, kb);
       dirs.set(k, (dirs.get(k) || 0) | (ka < kb ? 1 : 2));
     }
-    const out = [];
-    const STEP = 3;
-    let run = STEP * 0.5;
-    for (let i = 0; i < n && out.length < 18; i++) {
+    // straight runs: pieces in a row that turn by less than about 25 degrees
+    const runs = [];
+    let cur = null;
+    for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
       const ax = pts[i * 2],
         az = pts[i * 2 + 1],
@@ -663,15 +668,36 @@ export class BrushCursor {
         bz = pts[j * 2 + 1];
       const L = Math.hypot(bx - ax, bz - az);
       if (L < 1e-3) continue;
-      run += L;
-      if (run < STEP) continue;
-      const x = (ax + bx) / 2,
-        z = (az + bz) / 2;
-      if (stops?.some((s) => Math.hypot(s.x - x, s.z - z) < 1.3)) continue;
-      if (out.some((o) => Math.hypot(o.x - x, o.z - z) < 1.8)) continue;
-      const both = dirs.get(ek(key(ax, az), key(bx, bz))) === 3;
-      out.push({ x, z, dx: (bx - ax) / L, dz: (bz - az) / L, both });
-      run = 0;
+      const dx = (bx - ax) / L,
+        dz = (bz - az) / L;
+      if (cur && cur.dx * dx + cur.dz * dz > 0.9) {
+        cur.segs.push([ax, az, bx, bz, L]);
+        cur.L += L;
+      } else runs.push((cur = { dx, dz, L, segs: [[ax, az, bx, bz, L]] }));
+    }
+    runs.sort((a, b) => b.L - a.L);
+    const out = [];
+    for (const r of runs) {
+      if (r.L < 1.4) break;
+      const cnt = Math.max(1, Math.round(r.L / 3.2));
+      for (let c = 0; c < cnt && out.length < 16; c++) {
+        let s = ((c + 0.5) / cnt) * r.L,
+          sg = r.segs[r.segs.length - 1];
+        for (const q of r.segs) {
+          if (s <= q[4]) {
+            sg = q;
+            break;
+          }
+          s -= q[4];
+        }
+        const t = Math.min(1, Math.max(0, s / sg[4]));
+        const x = sg[0] + (sg[2] - sg[0]) * t,
+          z = sg[1] + (sg[3] - sg[1]) * t;
+        if (stops?.some((st) => Math.hypot(st.x - x, st.z - z) < 1.1)) continue;
+        if (out.some((o) => Math.hypot(o.x - x, o.z - z) < 2.6)) continue;
+        const both = dirs.get(ek(key(sg[0], sg[1]), key(sg[2], sg[3]))) === 3;
+        out.push({ x, z, dx: (sg[2] - sg[0]) / sg[4], dz: (sg[3] - sg[1]) / sg[4], both });
+      }
     }
     return out;
   }
@@ -712,7 +738,7 @@ export class BrushCursor {
       v1.set(a.x + a.dx * 0.6, y, a.z + a.dz * 0.6).project(cam);
       sp.material.rotation = Math.atan2((v1.y - v0.y) * innerHeight, (v1.x - v0.x) * innerWidth);
       sp.material.color.setScalar(Math.max(0.45, lk));
-      const hpx = 18;
+      const hpx = 14; // (round 43: from 18, fewer and smaller)
       sp.scale.set(hpx * ppx * (tex.userData.w / tex.userData.h), hpx * ppx, 1);
       sp.position.set(a.x, y, a.z);
       sp.visible = v0.z < 1;
@@ -839,7 +865,10 @@ export class BrushCursor {
       // (round 37) the stop's name fades while the bus stands at (or rolls
       // through) that stop: "Elm Street" was drawn right over the bus waiting
       // there; the bus's own name pin (Inspector.updatePin) marks it instead
-      const near = Math.hypot(bus.x - st.x, bus.z - st.z) < Math.max(1.3, 34 * ppx);
+      // (round 43) only while it boards there: parked at its first stop all
+      // night, "Forge" stayed dimmed under the bus's pin for hours
+      const boarding = bus.state === 'work' && bus.mission?.at === 'stop';
+      const near = boarding && Math.hypot(bus.x - st.x, bus.z - st.z) < Math.max(1.3, 34 * ppx);
       const f = (tag.userData.fade ??= 1);
       tag.userData.fade = f + ((near ? 0.12 : 1) - f) * Math.min(1, this._dt * 8);
       tag.material.opacity = tag.userData.fade;

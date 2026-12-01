@@ -171,7 +171,7 @@ function doorOn(g, K, cx, cz, w, d, f, u, y, o = {}) {
       sz = -Math.sin(p.ry);
     const lx = p.x + sx * (dw / 2 + 0.09) + p.nx * 0.05,
       lz = p.z + sz * (dw / 2 + 0.09) + p.nz * 0.05;
-    g.box(lx, y + dh * 0.82, lz, 0.05, 0.07, 0.05, 0xffd48a, { glow: 1 });
+    g.box(lx, y + dh * 0.82, lz, 0.05, 0.07, 0.05, 0xffd48a, { glow: 5 });
     g.anchor('lamps', p.x + p.nx * 0.4, 0, p.z + p.nz * 0.4, { r: o.lampR ?? 1.0 });
   }
   // step
@@ -609,7 +609,7 @@ function mireHouse(g, K, lv) {
     g.cone(0, top + 0.4, bz, 0.66, 0.78, 9, K.thatch, { tint: K.thatchTint, stripes: K.thatch2 });
     g.cone(0, top + 1.1, bz, 0.08, 0.2, 6, K.trim, { tint: 0.8 });
     g.box(0, top, bz + 0.42, 0.2, 0.32, 0.04, K.door);
-    g.box(0.24, top + 0.36, bz + 0.37, 0.05, 0.06, 0.05, 0xffd48a, { glow: 1 });
+    g.box(0.24, top + 0.36, bz + 0.37, 0.05, 0.06, 0.05, 0xffd48a, { glow: 5 });
     for (const a of [Math.PI * 0.22, -Math.PI * 0.3, Math.PI * 0.75]) {
       const wx = Math.sin(a) * 0.425,
         wz = bz + Math.cos(a) * 0.425;
@@ -634,7 +634,7 @@ function mireHouse(g, K, lv) {
     for (let i = 0; i < 7; i++) g.box(-w / 2 + 0.05 + i * ((w - 0.1) / 6), top, bz - 0.12 + d / 2 + 0.01, 0.03, 0.48, 0.02, K.timber2);
     saddleRoof(g, K, 0, top + 0.48, bz - 0.12, w, d, 0.6, { over: 0.22 });
     g.box(0, top, bz - 0.12 + d / 2 + 0.01, 0.2, 0.34, 0.03, K.door);
-    g.box(0.18, top + 0.36, bz - 0.12 + d / 2 + 0.04, 0.05, 0.06, 0.05, 0xffd48a, { glow: 1 });
+    g.box(0.18, top + 0.36, bz - 0.12 + d / 2 + 0.04, 0.05, 0.06, 0.05, 0xffd48a, { glow: 5 });
     windowOn(g, K, 0, bz - 0.12, w, d, 'F', -0.32, top + 0.25, { w: 0.12, h: 0.12, frame: K.timber, sill: K.timber2, cross: false });
     windowOn(g, K, 0, bz - 0.12, w, d, 'R', 0, top + 0.25, { w: 0.12, h: 0.12, frame: K.timber, sill: K.timber2, cross: false });
     railing(g, K, 0, top, bz, 1.6, 1.45, 'FLR', 0.15);
@@ -659,7 +659,7 @@ function mireHouse(g, K, lv) {
   g.slab(-0.82, 0.82, bz + 0.78, top + 0.5, bz + 0.2, top + 0.62, 0.05, K.thatch, { tint: K.thatchTint, rows: 2 });
   g.box(0, top, bz - 0.2 + d / 2 + 0.01, 0.24, 0.38, 0.03, K.door);
   for (const u of [-0.32, 0.32]) windowOn(g, K, 0, bz - 0.2, w, d, 'F', u, top + 0.28, { w: 0.12, h: 0.12, frame: K.timber, sill: K.timber2, cross: false });
-  g.box(0.2, top + 0.38, bz - 0.2 + d / 2 + 0.04, 0.05, 0.06, 0.05, 0xffd48a, { glow: 1 });
+  g.box(0.2, top + 0.38, bz - 0.2 + d / 2 + 0.04, 0.05, 0.06, 0.05, 0xffd48a, { glow: 5 });
   railing(g, K, 0, top, bz, 1.86, 1.7, 'FLR', 0.15);
   ladder(g, K, -0.5, bz + 0.85, top, 1);
   g.anchor('lamps', 0, 0, 0.9, { r: 1.2 });
@@ -923,7 +923,7 @@ function hall(g, K, style, lv) {
     for (let i = 0; i < 12; i++) g.box(-w / 2 + 0.05 + i * ((w - 0.1) / 11), top, bz + d / 2 + 0.01, 0.03, 0.62, 0.02, K.timber2);
     saddleRoof(g, K, 0, top + 0.62, bz, w, d, 0.95, { over: 0.3 });
     g.box(0, top, bz + d / 2 + 0.01, 0.34, 0.46, 0.03, K.door, { tint: 0.3 });
-    g.box(0.26, top + 0.46, bz + d / 2 + 0.04, 0.06, 0.07, 0.06, 0xffd48a, { glow: 1 });
+    g.box(0.26, top + 0.46, bz + d / 2 + 0.04, 0.06, 0.07, 0.06, 0xffd48a, { glow: 5 });
     for (const u of [-0.32, 0.32]) windowOn(g, K, 0, bz, w, d, 'F', u, top + 0.32, { w: 0.14, h: 0.14, frame: K.timber, sill: K.timber2, cross: false });
     railing(g, K, 0, top, -0.05, 2.7, 2.2, 'LR', 0.16);
     ladder(g, K, -0.6, 1.05, top, 1);
@@ -962,7 +962,9 @@ function hall(g, K, style, lv) {
   saddleRoof(g, K, 0, y0 + 0.66, bz, w, d, 1.05, { over: 0.32 });
   g.box(0, y0, bz + d / 2 + 0.01, 0.36, 0.48, 0.03, K.door, { tint: 0.3 });
   for (const u of [-0.32, 0.32]) windowOn(g, K, 0, bz, w, d, 'F', u, y0 + 0.34, { w: 0.14, h: 0.14, frame: K.timber, sill: K.timber2, cross: false });
-  g.anchor('lamps', 0, 0, 1.4, { r: 1.8 });
+  // (round 43) lantern posts at the foot of the steps light the way up (the
+  // pool lay on the grass before the steps with no lamp over it)
+  for (const sx of [-1, 1]) g.anchor('lamps', sx * 0.55, 0, 1.3, { r: 1.2 });
   for (const sx of [-1, 1])
     for (const sz of [-1, 1]) {
       const x = sx * 1.25,
@@ -1122,7 +1124,7 @@ function wellBody(g, K, style) {
   }
   g.cyl(0.05, 0.4, 0, 0.05, 0.08, 7, K.timber2, {});
   g.box(0.05, 0.48, 0, 0.005, 0.18, 0.005, 0x3a3028);
-  g.anchor('lamps', 0, 0, 0, { r: 0.8 });
+  g.anchor('lamps', 0, 0, 0, { r: 0.8, post: false }); // (round 43: a well has no lamp, so no pool)
 }
 
 function windmill(g, K, style) {
@@ -1217,7 +1219,7 @@ function docks(g, K, style) {
   g.anchor('boats', px - 0.62, 0, pz1 - 1.5, { ry: -0.1 });
   g.anchor('lamps', px, 0, pz1 - 0.1, { r: 0.9, water: true });
   g.box(px - 0.22, 0.14, pz1 - 0.1, 0.04, 0.42, 0.04, K.timber);
-  g.box(px - 0.22, 0.5, pz1 - 0.1, 0.07, 0.08, 0.07, 0xffd48a, { glow: 1 });
+  g.box(px - 0.22, 0.5, pz1 - 0.1, 0.07, 0.08, 0.07, 0xffd48a, { glow: 5 });
   return { base: { x: 0, z: sz, w: sw + 0.06, d: sd + 0.06 }, pier: true };
 }
 
@@ -1253,7 +1255,9 @@ function market(g, K, style) {
   crate(g, K, 0.3, 0, 1.15);
   barrel(g, K, -0.3, 0, 1.15);
   sacks(g, K, 1.15, 0, 0.0);
-  g.anchor('lamps', 0, 0, 0, { r: 1.6 });
+  // (round 43) two lantern posts by the fountain, each with its pool (one
+  // wide pool lay over the fountain with no lamp)
+  for (const sx of [-1, 1]) g.anchor('lamps', sx * 0.46, 0, 0.1, { r: 1.0 });
   bannerPole(g, K, 0.0, 0.0, -1.2, 1.5, { s: 1.1 });
   return { base: null };
 }
@@ -1359,8 +1363,10 @@ function temple(g, K, style, lv) {
     for (const s of [-1, 1]) {
       g.cyl(s * 0.85, -0.05, 0.75, 0.07, 1.0, 7, K.timber, {});
       g.cone(s * 0.85, 0.95, 0.75, 0.1, 0.16, 7, K.trim, { tint: 0.7 });
+      // (round 43) a flame in each torch, a pool under each
+      g.box(s * 0.85, 1.03, 0.75, 0.06, 0.08, 0.06, 0xffd48a, { glow: 5 });
+      g.anchor('lamps', s * 0.85, 0, 0.75, { r: 0.8 });
     }
-    g.anchor('lamps', 0, 0, 0.9, { r: 1 });
     return { base: null, stilts: true };
   }
   // step temple
@@ -1454,7 +1460,7 @@ function watchtower(g, K, style) {
   if (style === 'mire') g.cone(0, top + 0.45, 0, 0.5, 0.55, 8, K.thatch, { tint: K.thatchTint, stripes: K.thatch2 });
   else g.hip(0, top + 0.47, 0, 0.62, 0.62, 0.5, K.thatch, { over: 0.08, tint: K.thatchTint, rows: 3 });
   ladder(g, K, 0, 0.1, top, 1);
-  g.box(0.2, top + 0.3, 0.2, 0.06, 0.07, 0.06, 0xffd48a, { glow: 1 });
+  g.box(0.2, top + 0.3, 0.2, 0.06, 0.07, 0.06, 0xffd48a, { glow: 5 });
   bannerPole(g, K, -0.25, top + 0.05, -0.25, 1.05, { s: 1 });
   return { base: null };
 }
@@ -1528,7 +1534,7 @@ function gatehouse(g, K, style) {
   g.box(0, 0.65, 0.33, 0.12, 0.09, 0.02, K.cloth, { tint: 1 });
   bannerPole(g, K, -0.38, 1.6, 0.25, 0.4, { s: 0.9 });
   g.anchor('lamps', 0, 0, 0.6, { r: 1.2 });
-  g.box(0.25, 0.48, 0.33, 0.05, 0.07, 0.05, 0xffd48a, { glow: 1 });
+  g.box(0.25, 0.48, 0.33, 0.05, 0.07, 0.05, 0xffd48a, { glow: 5 });
   return { base: null };
 }
 
@@ -1695,7 +1701,7 @@ export function lampPost() {
   const K = PAL.vale;
   g.box(0, -0.1, 0, 0.05, 0.85, 0.05, K.timber);
   g.box(0.08, 0.68, 0, 0.18, 0.03, 0.03, K.timber);
-  g.box(0.15, 0.56, 0, 0.07, 0.1, 0.07, 0xffd48a, { glow: 1 });
+  g.box(0.15, 0.56, 0, 0.07, 0.1, 0.07, 0xffd48a, { glow: 5 });
   g.box(0.15, 0.66, 0, 0.09, 0.02, 0.09, K.metal);
   g.anchor('lamps', 0.15, 0, 0, { r: 0.9 });
   return { geo: g.build(), anchors: g.anchors };
@@ -1711,6 +1717,16 @@ export function streetLamp() {
   g.box(0.29, 1.1, 0, 0.15, 0.045, 0.075, 0x3a3d42);
   g.box(0.29, 1.085, 0, 0.12, 0.02, 0.055, 0xfff0c8, { glow: 5 });
   g.anchor('lamps', 0.29, 0, 0, { r: 1.15 });
+  return { geo: g.build(), anchors: g.anchors };
+}
+
+// (round 43) A heritage floodlight: a low dark housing on a stub, its lamp
+// face (glow 5, lit at night only) toward the walls it lights along local +z.
+// Its pool lay on the lawn with nothing to throw it.
+export function floodLamp() {
+  const g = new GeoBuilder(79);
+  g.box(0, -0.08, 0, 0.05, 0.12, 0.05, 0x3a3d42);
+  g.box(0, 0.03, 0, 0.2, 0.13, 0.09, 0x2f3236, { front: 0xfff0c8, frontGlow: 5 });
   return { geo: g.build(), anchors: g.anchors };
 }
 
