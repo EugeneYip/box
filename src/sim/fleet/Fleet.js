@@ -759,7 +759,8 @@ export class Fleet {
     // terrain edits: patch the water graph (debounced)
     if (this.nav.dirty) {
       this._navWait += step;
-      if (this._navWait > 0.3) {
+      // (round 43: the rest of a long patch, made a strip at a time, goes on next tick)
+      if (this._navWait > 0.3 || this.nav.splitting) {
         this._navWait = 0;
         const r = this.nav.update();
         if (r) this._afterTerrain(r);
