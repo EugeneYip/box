@@ -440,14 +440,18 @@ export class Inspector {
     }
     const W = g.world;
     const sz = (ref.scale || 1) * (ref.def?.size || 1);
-    const h = kind === 'unit' ? 0.9 * sz + 0.2 : kind === 'vessel' ? 0.9 + (ref.def?.length || 1) * 0.45 : 2.6;
+    // (round 43) a creature framed by its figure as drawn (the picker's
+    // drawnHeight, a hat's room above): 0.9 x size + 0.2 framed a half-size
+    // person 2.6 times too wide, and the portrait was a patch of ground
+    const hu = kind === 'unit' ? (g.picker?.drawnHeight ? g.picker.drawnHeight(ref) : 0.6 * sz) * 1.15 : 0;
+    const h = kind === 'unit' ? hu : kind === 'vessel' ? 0.9 + (ref.def?.length || 1) * 0.45 : 2.6;
     const y0 = ref.y ?? W.surfaceAt(ref.x, ref.z);
     const c = new THREE.Vector3(ref.x, y0 + h * 0.5, ref.z);
     const main = g.cameraRig.camera.position;
     const d = new THREE.Vector3(main.x - c.x, 0, main.z - c.z);
     if (d.lengthSq() < 1e-4) d.set(0, 0, 1);
     d.normalize();
-    const dist = kind === 'unit' ? h * 2.4 + 0.9 : kind === 'vessel' ? 3.2 + (ref.def?.length || 1) * 2.2 : 7 + Math.max(ref.w || 2, ref.h || 2) * 1.6;
+    const dist = kind === 'unit' ? h * 2.6 + 0.06 : kind === 'vessel' ? 3.2 + (ref.def?.length || 1) * 2.2 : 7 + Math.max(ref.w || 2, ref.h || 2) * 1.6;
     const cam = this._pcam;
     cam.position.set(c.x + d.x * dist, c.y + dist * 0.42, c.z + d.z * dist);
     cam.lookAt(c);
@@ -814,19 +818,28 @@ export class Inspector {
     // (its own full-width row: a facade icon and an explicit On/Off switch, never the Favorites star)
     if (hb) actions.push(`<button class="ws-btn ws-btn--sm ws-btn--ghost ws-insp__heritage${hb.heritage ? ' is-on' : ''}" type="button" role="switch" aria-checked="${hb.heritage ? 'true' : 'false'}" data-act="heritage" data-tip="${hb.heritage ? 'A heritage site: urban renewal never rebuilds it. Click to turn off' : 'Make it a heritage site: urban renewal will never rebuild it'}">${uiIcon('heritage')}<span>Heritage site</span><i class="ws-insp__sw" aria-hidden="true"><b></b></i><em>${hb.heritage ? 'On' : 'Off'}</em></button>`);
 
+    // (round 43) on an upright phone the edit and star buttons sit at the end
+    // of the action row, so the name shares the badge's rows with the kind
+    // line and the close button (it had a row of its own under the kind
+    // line's three 44 px buttons: about 45 px lost); while editing, the
+    // "Done" button stays in the header (the action row is hidden then)
+    const editBtn = editable ? `<button class="ws-iconbtn ws-iconbtn--sm ws-insp__edit${editing ? ' is-on' : ''}" type="button" aria-label="${editing ? 'Done editing' : 'Edit'}" data-tip="${editing ? 'Done editing' : 'Edit name, colors and more'}" data-act="${editing ? 'edit-done' : 'edit'}">${uiIcon(editing ? 'check' : 'edit')}</button>` : '';
+    const phoneHead = isPhone() && !editing;
+    if (phoneHead && (editBtn || starBtn)) actions.push(`<span class="ws-insp__acticons">${editBtn}${starBtn}</span>`);
+    this.el.classList.toggle('is-phonehead', phoneHead);
     this.el.style.setProperty('--tint', ic.tint);
     this.el.innerHTML = `
       <div class="ws-insp__grab" data-act="sheet" aria-hidden="true"><i></i></div>
       <header class="ws-insp__head">
-        <span class="ws-insp__badge${portrait ? ' has-portrait' : ''}${kObj?.banner ? ' has-banner' : ''}">${level != null ? `<i class="ws-lvl" title="Level ${level} of 10" data-tip="Level ${level} of 10: experience from work, fights and the years" aria-label="Level ${level}"><small>Lv</small>${level}</i>` : ''}${portrait ? `<img class="ws-insp__portrait" src="${portrait}" alt=""><span class="ws-insp__glyph">${ic.svg}</span>` : ic.svg}${kTint ? `<i class="ws-insp__kdot" style="--k:${kTint}"></i>` : ''}</span>
+        <span class="ws-insp__badge${portrait ? ' has-portrait' : ''}${kObj?.banner ? ' has-banner' : ''}">${level != null ? `<i class="ws-lvl" title="Level ${level} of 10" data-tip="Level ${level} of 10: experience from work, fights and the years" aria-label="Level ${level}"><small>Lv</small>${level}</i>` : ''}${portrait ? `<img class="ws-insp__portrait" src="${portrait}" alt=""><span class="ws-insp__glyph">${ic.svg}</span>` : ic.svg}${kTint && !(u && subShown) ? `<i class="ws-insp__kdot" style="--k:${kTint}"></i>` : ''}</span>
         <div class="ws-insp__titles">
           <div class="ws-insp__kind">${esc(kindLabel)}${dead && !craft ? ` <em class="ws-insp__dead">Fallen</em>` : ''}</div>
           <h3 class="ws-insp__title">${esc(this.titleOf(r) || 'Unknown')}${epithet ? ` <span class="ws-insp__epithet">${esc(epithet)}</span>` : ''}</h3>
           <div class="ws-insp__fact" data-fact>${esc(this.factLine(r))}</div>
           ${subShown || duty || stateChip ? `<div class="ws-insp__sub" data-sub>${stateChip}${subShown ? `${craft && ownerK?.banner ? `<img class="ws-crest ws-crest--banner" alt="" src="${bannerURL(ownerK.banner, ownerK.color, 28)}">` : kTint ? `<i class="ws-crest" style="--k:${kTint}"></i>` : ''}<span>${esc(subShown)}</span>` : ''}${duty ? `<em class="ws-insp__duty" data-tip="${esc(`Side duty: also serves as ${/^[aeiou]/i.test(duty) ? 'an' : 'a'} ${duty.toLowerCase()}`)}">${esc(duty)}</em>` : ''}</div>` : ''}
         </div>
-        ${editable ? `<button class="ws-iconbtn ws-iconbtn--sm ws-insp__edit${editing ? ' is-on' : ''}" type="button" aria-label="${editing ? 'Done editing' : 'Edit'}" data-tip="${editing ? 'Done editing' : 'Edit name, colors and more'}" data-act="${editing ? 'edit-done' : 'edit'}">${uiIcon(editing ? 'check' : 'edit')}</button>` : ''}
-        ${starBtn}
+        ${phoneHead ? '' : editBtn}
+        ${phoneHead ? '' : starBtn}
         <button class="ws-iconbtn ws-iconbtn--sm ws-insp__x" type="button" aria-label="Close (Esc)" data-act="close">${uiIcon('close')}</button>
       </header>
       ${chips ? `<div class="ws-insp__also" aria-label="Also here"><span class="ws-insp__alsok" aria-hidden="true">Here</span>${chips}</div>` : ''}
@@ -1242,7 +1255,7 @@ export class Inspector {
     const eq = u?.equipment ? Object.values(u.equipment).map((i) => i?.name || i?.id || 0) : null;
     const k = typeof r?.kingdom === 'object' ? r.kingdom : null;
     const keys = (r?.stats || []).map((s) => s?.[0]);
-    return r ? JSON.stringify([r.title, r.subtitle, keys, u?.alive, this.game.cameraRig.follow === u, this.results.map((o) => o.title), u?.job, u?.traits, st, eq, u?.level, u?.bio?.length, this.isFav(favOf(r)), u?.flags, u?.name, k ? [k.motto, k.color, k.name, k.banner?.symbol, k.banner?.field] : null, k?.era, k?.researching, k?.techs?.size, !!(u || r.building) && !!this.portraits.get(u || r.building), this.isCompact(), kindOf(r) === 'building' && r.building ? safe(() => this.occupants(r.building).map((o) => o.id).join(','), '') : '']) : '';
+    return r ? JSON.stringify([r.title, r.subtitle, keys, u?.alive, this.game.cameraRig.follow === u, this.results.map((o) => o.title), u?.job, u?.traits, st, eq, u?.level, u?.bio?.length, this.isFav(favOf(r)), u?.flags, u?.name, k ? [k.motto, k.color, k.name, k.banner?.symbol, k.banner?.field] : null, k?.era, k?.researching, k?.techs?.size, !!(u || r.building) && !!this.portraits.get(u || r.building), this.isCompact(), isPhone(), kindOf(r) === 'building' && r.building ? safe(() => this.occupants(r.building).map((o) => o.id).join(','), '') : '']) : '';
   }
   valueSignature() {
     const r = this.track;
