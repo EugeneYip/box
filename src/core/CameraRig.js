@@ -65,12 +65,17 @@ const WALL_RISE = 1.2,
 // round 39's 0.8 of the way missed a mountainside beside the target that
 // the blur turned into a third of the frame. The test runs under COVER_D
 // and, when a pitch was asked for, under COVER_DP (it ran under 16 only).
+// (round 43) COVER_D 50, from 30: after the player turned a followed car's
+// view at the 35 tiles they had wheeled out to, a blurred hillside filled a
+// third of the frame; past 30 tiles the eye slides in by no more than
+// DOLLY_MID, so the lift does most of the clearing there.
 const COVER_K = 0.93,
   COVER_Z = 0.85,
   COVER_MAX = 0.2,
-  COVER_D = 30,
+  COVER_D = 50,
   COVER_DP = 60,
   DOLLY_MIN = 0.5,
+  DOLLY_MID = 0.75,
   DOLLY_MAX = 1.45,
   STEEP_MAX = 0.5;
 // yaw turns tried past the cap, nearest first
@@ -84,11 +89,22 @@ const SWING = [35, -35, 70, -70, 105, -105, 140, -140, 180].map((d) => d * DEG);
 // seconds. A followed unit's first FOLLOW_CALM seconds never turn the view
 // (the eye slides in instead), and after that a follow turns only when
 // sliding in cannot clear the view and the trouble has lasted HOLD_T.
+// (round 43) A long frame (over LONG_DT, a slow phone, a tab coming back)
+// counts as no more than FRAME_MAX in the calm rules: a need must stand for
+// at least three frames, a lift or a slide moves a few degrees a frame, and,
+// while following, a long frame catches up the position only and never
+// turns the view. A turn the follow does make eases round at no more than
+// YAW_RATE. Following a walker at 2.5 tiles at 0.45 s a frame, the view
+// turned 30 -> 170 degrees between two frames and the pitch pumped between
+// 34 and 61 degrees, 18 degrees a frame.
 const NEED_DT = 0.1,
   HOLD_T = 0.3,
   SETTLE_T = 0.8,
   LIFT_RATE = 40 * DEG,
-  FOLLOW_CALM = 4;
+  FOLLOW_CALM = 4,
+  LONG_DT = 0.12,
+  FRAME_MAX = 0.1,
+  YAW_RATE = 50 * DEG;
 
 // Smooth god-view camera: orbits a ground target. Zooming out tilts the view
 // toward top-down; zooming in lowers it for a diorama perspective.
@@ -453,7 +469,13 @@ export class CameraRig {
     this.cur.x += (this.goal.x - this.cur.x) * k;
     this.cur.z += (this.goal.z - this.cur.z) * k;
     this.cur.dist += (this.goal.dist - this.cur.dist) * kz;
-    this.cur.yaw += (this.goal.yaw - this.cur.yaw) * k;
+    // (round 43) a turn the follow made by itself eases round at YAW_RATE
+    // (the player's own turns, or a turn of the goal from outside, as before)
+    if (this._autoYaw != null && (this._autoYaw !== this.goal.yaw || !this._followed() || Math.abs(this.goal.yaw - this.cur.yaw) < 0.01)) this._autoYaw = null;
+    if (this._autoYaw != null) {
+      const m = YAW_RATE * Math.min(dt, FRAME_MAX);
+      this.cur.yaw += Math.max(-m, Math.min(m, (this.goal.yaw - this.cur.yaw) * k));
+    } else this.cur.yaw += (this.goal.yaw - this.cur.yaw) * k;
     if (wrapW && (this.cur.x < 0 || this.cur.x >= wrapW)) {
       const s = this.cur.x < 0 ? wrapW : -wrapW;
       this.cur.x += s;
@@ -690,6 +712,9 @@ export class CameraRig {
     // the trouble has lasted HOLD_T (apply has already found that sliding
     // in cannot clear it): pressing F turned the view 35 degrees by itself
     if (this._followed() && dt < 1 && (!spoiled || (this._fAge || 0) < FOLLOW_CALM || (this._spoilT || 0) < HOLD_T)) return false;
+    // (round 43) nor on a long frame: following, a long frame catches up the
+    // position only (LONG_DT)
+    if (this._followed() && dt < 1 && ((this._dt || 0) > LONG_DT || this._autoYaw != null)) return false; // (nor while its last turn is still easing round)
     // (round 41) past the close zooms (16 tiles; the cover test now runs to
     // COVER_D) the view turns only as it arrives at a new spot: in live
     // play a mid view is cleared by the lift and the slide in alone, so a
@@ -720,6 +745,7 @@ export class CameraRig {
     if (best == null) return false;
     g.yaw += best;
     if (dt >= 1) c.yaw = g.yaw;
+    else if (this._followed()) this._autoYaw = g.yaw; // (eased round, YAW_RATE)
     this._yawSeen = g.yaw;
     this._swingT = 1.5; // (no second turn straight after)
     return true;
@@ -742,7 +768,7 @@ export class CameraRig {
     this._kcOk = true;
     const here = over();
     if (here <= 0.02) return 1;
-    const kMin = Math.max(DOLLY_MIN, Math.min(1, this.closeMin / Math.max(0.1, c.dist)));
+    const kMin = Math.max(c.dist > 30 ? DOLLY_MID : DOLLY_MIN, Math.min(1, this.closeMin / Math.max(0.1, c.dist)));
     let best = 1,
       bestOver = here - 0.08;
     for (let k = 0.92; k >= kMin - 1e-6; k -= 0.06) {
@@ -787,6 +813,7 @@ export class CameraRig {
     }
     const L = ch === 'L';
     const eps = 0.004;
+    dt = Math.min(dt, FRAME_MAX); // (round 43: a long frame counts as FRAME_MAX)
     const trouble = L ? need > cur + eps : need < cur - eps;
     const relief = L ? need < cur - eps : need > cur + eps;
     if (trouble) {
@@ -895,7 +922,7 @@ export class CameraRig {
         let r = this._liftAt(pitch, c, ty, true);
         let kc = 1;
         const spoiled = r.bad > 0.02;
-        this._spoilT = spoiled ? (this._spoilT || 0) + ndt : 0;
+        this._spoilT = spoiled ? (this._spoilT || 0) + Math.min(ndt, FRAME_MAX) : 0;
         // following, the eye first tries to slide in past what spoils the
         // view; the view turns only when that cannot clear it (_swing);
         // otherwise the round-35 order: turn, then slide
@@ -947,7 +974,7 @@ export class CameraRig {
       }
       // (the eye kept out of the ground: in at once, back out slowly)
       if (this._kRoom == null || k < this._kRoom || snap) this._kRoom = k;
-      else this._kRoom += (k - this._kRoom) * (1 - Math.exp(-dt * 2.5));
+      else this._kRoom += (k - this._kRoom) * (1 - Math.exp(-Math.min(dt, FRAME_MAX) * 2.5));
       // (round 39) terrain still covering the frame at the pitch and yaw
       // the view settled on (no turn clears it, or the player holds the
       // yaw): the eye slides in along the line of sight, past the slope.
