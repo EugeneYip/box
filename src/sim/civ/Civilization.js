@@ -46,6 +46,10 @@ const VILLAGE_MAX_POP = 64; // legacy reference size (a town)
 // (round 37) milliseconds of town planning on any one tick (at least one
 // town plans, and more when planning has cost more of late: see tick)
 const PLAN_MS = 3;
+// (round 43) a rail survey's slice of a tick (_realmJobs)
+const RAIL_MS = 3;
+// (round 43) game seconds a town waits after a field search found no room (_plan)
+const PLOT_RETRY = 15;
 // (round 37) milliseconds of a territory refresh on any one tick
 const TERR_SLICE_MS = 2.5;
 const TERR_DX = [1, -1, 0, 0, 1, 1, -1, -1];
@@ -178,6 +182,8 @@ export class Civilization {
     this.history = []; // full civ chronicle: {t, text, kind, x, z}
     this._techFirst = new Set();
     this._eraFirstY = null; // (tech.js: the year the first realm entered each era, for this world)
+    this._eraLog = null; // (tech.js: the modern eras' latest entries, ENTRY_CAP)
+    this._eraYearC = null; // (tech.js: this world's era years, ERA_JITTER)
     this._initModern(); // rails, power lines (modern.js)
     this._initCultures();
     this.battles = [];
@@ -362,6 +368,7 @@ export class Civilization {
       _planAcc: this.rng.next() * 3,
       _jobAcc: this.rng.next() * 2.5,
       _loyAcc: this.rng.next() * 5,
+      _plotFailT: -1e9, // (round 43: the last field search that found no room, _plan)
     };
     this.villages.push(v);
     k.villages.push(v.id);
@@ -798,7 +805,7 @@ export class Civilization {
       planMs = performance.now() - t0;
     }
     this._planAvg = (this._planAvg || 0) * 0.97 + planMs * 0.03;
-    if (this._jobQ?.length) this._realmJobs();
+    if (this._railRun || this._jobQ?.length) this._realmJobs();
     const T = this._timers;
     if ((T.b += step) >= (coarse ? 1 : 0.5)) {
       this._buildingsTick(T.b);
@@ -901,12 +908,34 @@ export class Civilization {
     for (const j of q) if (j.type === type && j.k === k.id) return;
     q.push({ type, k: k.id });
   }
+  // (round 43) A survey that lays a network still cost up to 80 ms after
+  // Year 600, in one tick (its trial build tries each branch with up to
+  // eight grid searches). It now runs as a generator (modern.js
+  // _surveyRailG) for RAIL_MS a tick, taking up where it stopped on the
+  // next, one at a time; the jobs behind it wait their turn as before. A
+  // tick that has time left over takes the next jobs in the queue.
   _realmJobs() {
-    const j = this._jobQ.shift();
-    const k = this.kingdoms[j.k];
-    if (!k?.alive || !k.villages?.length || !k.techs?.has(j.type === 'rail' ? 'railways' : 'electricity')) return;
-    if (j.type === 'rail') this._surveyRail(k);
-    else this._powerGrid(k);
+    const t0 = performance.now();
+    // (globalThis.__railSliceOff: one job a tick, run to its end, as before)
+    const whole = !!globalThis.__railSliceOff;
+    const budget = whole ? Infinity : RAIL_MS;
+    for (let first = true; ; first = false) {
+      const R = this._railRun;
+      if (R) {
+        let r;
+        do r = R.gen.next();
+        while (!r.done && performance.now() - t0 < budget);
+        if (!r.done) return;
+        this._railRun = null;
+        continue;
+      }
+      if (!this._jobQ?.length || (!first && (whole || performance.now() - t0 >= budget))) return;
+      const j = this._jobQ.shift();
+      const k = this.kingdoms[j.k];
+      if (!k?.alive || !k.villages?.length || !k.techs?.has(j.type === 'rail' ? 'railways' : 'electricity')) continue;
+      if (j.type === 'rail') this._railRun = { gen: this._surveyRailG(k), k: k.id };
+      else this._powerGrid(k);
+    }
   }
 
   _updateVillageDerived(v) {
@@ -2014,7 +2043,17 @@ export class Civilization {
       // 2 fields (no cost); an Industrial town sows outer plots for the inner
       // ones it will give up (modern.js) before it gives them up
       const targetFields = 8 + pop * 1.1 + ((this.kingdoms[v.kingdom]?.era || 0) >= 4 ? v.innerFields || 0 : 0);
-      for (let r = Math.round(this._planMul || 1); r > 0; r--) if (v.fieldCount < targetFields && v.plots.filter((p) => p.tiles.some((i) => this.world.type[i] !== TILE.FARMLAND)).length < 2) this._planPlot(v);
+      // (round 43) a search that found no room for a field (90 tries) is
+      // not made again for PLOT_RETRY s: a hemmed-in Modern town searched
+      // on every plan, up to three times a plan
+      if (!(now - v._plotFailT < PLOT_RETRY))
+        for (let r = Math.round(this._planMul || 1); r > 0; r--) {
+          if (!(v.fieldCount < targetFields && v.plots.filter((p) => p.tiles.some((i) => this.world.type[i] !== TILE.FARMLAND)).length < 2)) break;
+          if (!this._planPlot(v)) {
+            v._plotFailT = now;
+            break;
+          }
+        }
       // 3 civic buildings by size
       if (room() && pop >= 10 && count('granary') === 0) build('granary');
       if (room() && pop >= 12 && count('well') < 1 + Math.floor(pop / 35)) build('well', () => this.placeAlongRoad(v, 'well', this._bias(v, 'well')));

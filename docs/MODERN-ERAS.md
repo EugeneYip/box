@@ -41,6 +41,11 @@ Eras 0–3 (Hearth, Bronze, Iron, Enlightened) are unchanged. Four eras follow:
   year for an era lies up to 55 years after the era's year (a fixed share per
   realm and era), so most realms enter an era 30–60 years after the first;
   a follower past its own year is hurried up to 1.5 times.
+  (Round 43) Each world aims its first realm at a year of its own for the
+  modern eras, up to four years either side of the table's (the Industrial
+  era up to four years later), so the first entries are not the same on every
+  seed; and at most two realms enter one of the modern eras in any half year
+  (a realm ready past that waits with its knowledge in hand).
   Catch-up from neighbors and the laggard floors only lift realms that are
   behind their own year; they never carry a realm into an era early. Big
   maps' extra research (`BIG_RESEARCH`) is held to the same schedule. A

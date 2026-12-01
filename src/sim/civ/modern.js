@@ -1,7 +1,7 @@
 import { TILE, SEA_LEVEL, FLORA, FLORA_INFO } from '../../world/constants.js';
 import { BUILDING_TYPES } from './catalog.js';
 import { USE, YEAR, clamp } from './util.js';
-import { civPath } from './pathing.js';
+import { civPathG, civPathGReset } from './pathing.js';
 import { TECHS } from './tech.js';
 import { BREADTH_FIRST } from './breadth.js';
 import { BUILDING } from '../../core/scale.js';
@@ -74,6 +74,8 @@ export const MODERN_FIRST = {
 const MODERN_TECHS = TECHS.filter((t) => t.era >= 4).map((t) => t.id);
 const FARM_WORKS = new Set(['pasture', 'silo', 'barn', 'granary']);
 const REACH = { musket: 2.6, rifle: 3.4, fatigues: 3.8, suit: 4.4 };
+// (round 43) game seconds the realms' counts of modern buildings are kept (_realmTypeCount)
+const RTC_EVERY = 2;
 
 // ------------------------------------------------------------ rail geometry
 // per kind: minimum curve radius, how straight the country run is kept
@@ -930,6 +932,14 @@ export function hwJoin(seg) {
   return up.hy[k];
 }
 
+// (round 43) run one of the rail survey's steppable passes (a generator that
+// yields between its searches) to its end in one go
+function runGen(g) {
+  let r;
+  do r = g.next();
+  while (!r.done);
+  return r.value;
+}
 function revPts(p) {
   const out = new Array(p.length);
   for (let i = 0; i < p.length; i += 2) {
@@ -1065,6 +1075,12 @@ export const modern = {
     this.infraVersion = 0;
     this._nextLine = 1;
     this._hazeC = null;
+    // (round 43) the rail survey under way, a slice a tick (Civilization._realmJobs)
+    this._railRun = null;
+    this._railTrial = null;
+    this._railPend = null;
+    this._railPendT = null;
+    civPathGReset();
   },
 
   // ------------------------------------------------------------ queries
@@ -1655,12 +1671,15 @@ export const modern = {
     }
   },
   // buildings of each modern type a realm has (cached for a moment)
+  // (round 43: counted again at most every RTC_EVERY s, not on every
+  // building change: a Year 600 world counted its 3,000 buildings for each
+  // town's plan; the planners add what they build to the counts, so only a
+  // building lost meanwhile is still counted, for a second or two)
   _realmTypeCount(kid) {
     const t = this.game.time.total;
     const C = this._rtc || (this._rtc = { t: -1, v: -1, by: new Map() });
-    if (C.t !== t || C.v !== this.version) {
+    if (C.t > t || t - C.t >= RTC_EVERY) {
       C.t = t;
-      C.v = this.version;
       C.by.clear();
       for (const b of this.buildings) {
         if (!b.alive || !BUILDING_TYPES[b.type].modern) continue;
@@ -1815,14 +1834,22 @@ export const modern = {
   // Maglev: lines between cities move onto a guideway of their own (straight
   // country, wide curves, a flyover where two guideways cross). Atomic era:
   // a highway beside the lines, a tile off the rail bed.
+  // (round 43) The survey, the trial build and the network build are
+  // generators that yield between their searches: the realm's turn
+  // (Civilization._realmJobs) runs them a few milliseconds a tick, taking
+  // up where they stopped, so a survey of 80 ms no longer lands in one
+  // tick. The routes are the same; the plain calls run them to the end.
   _surveyRail(k) {
+    return runGen(this._surveyRailG(k));
+  },
+  *_surveyRailG(k) {
     const cap = this.villages[k.capital];
     if (!cap?.alive) return;
     // (round 37) at most one network build a survey: a realm whose network
     // had to be laid again first tries its new line on its next turn, a few
     // ticks on (round 35: a survey could lay the network three times in one
     // tick, and every realm's again in the next frame)
-    if (this._railNetCheck(k) && this._railAgain(k)) return;
+    if ((yield* this._railNetCheckG(k)) && this._railAgain(k)) return;
     const reach = 90 * Math.sqrt(Math.max(1, this.budget.area));
     // 1. a new line
     let best = null,
@@ -1851,7 +1878,7 @@ export const modern = {
         // the trial fails, not laid again; when it holds, the trial's network
         // is the realm's, and no other realm's is laid again)
         const saved = this._railSave(k);
-        const broke = this._railTry(k);
+        const broke = yield* this._railTryG(k);
         l.survey = false;
         if (l.pts && !broke) {
           this._railEnds();
@@ -1885,7 +1912,7 @@ export const modern = {
         // (round 33: a trial, as a new line: a guideway that could not be
         // laid, or whose corridor broke another line, goes back to rail and
         // is never tried as a guideway again)
-        if (this._railTry(k) || !l.pts) {
+        if ((yield* this._railTryG(k)) || !l.pts) {
           l.kind = 'rail';
           l.noMaglev = true;
           this._railRestore(k, saved);
@@ -1900,7 +1927,7 @@ export const modern = {
       const l = this.rails.find((x) => x.kingdom === k.id && !x.highway && x.kind === 'rail');
       if (l) {
         l.highway = true;
-        this._railNetBuild(k);
+        yield* this._railNetBuildG(k);
         const n = this._widenAlong(k);
         this.infraVersion++;
         if (n > 6) this._firstUse(k, 'highway', { x: l.pts?.[0] ?? cap.cx, z: l.pts?.[1] ?? cap.cz });
@@ -1948,7 +1975,9 @@ export const modern = {
   // each point for a flyover) or null, hw (0/1 per point: a highway beside
   // it, HW_OFF to the right) or null}]
   railSegs() {
-    if (this._netDirty) {
+    // (round 43: not while a survey is under way: it holds the network's
+    // scratch grids, and its build replaces the realm's stretches anyway)
+    if (this._netDirty && !this._railRun) {
       this._netDirty = false;
       const ks = new Set(this.rails.map((l) => l.kingdom));
       const n0 = (this.railNet || []).length;
@@ -1967,9 +1996,12 @@ export const modern = {
   // rebuild a realm's network when its lines or their stations change
   // (true when it did)
   _railNetCheck(k) {
+    return runGen(this._railNetCheckG(k));
+  },
+  *_railNetCheckG(k) {
     if (this._conurbTidy(k)) this.infraVersion++;
     if ((this._netSig || {})[k.id] !== this._railSig(k)) {
-      this._railNetBuild(k);
+      yield* this._railNetBuildG(k);
       this.infraVersion++;
       return true;
     }
@@ -2053,6 +2085,14 @@ export const modern = {
     return { pts: [[x, z]], lead: [x + ex * lead * 0.6, z + ez * lead * 0.6] };
   },
   _railNetBuild(k, depth = 0) {
+    return runGen(this._railNetBuildG(k, depth));
+  },
+  // (round 43) Yields after the town grid, each search and each stretch's
+  // levels. The lines take their new routes, and the network its new
+  // stretches, together at the end: until then trains and the renderer see
+  // the network as it stood; the planner keeps clear of the stretches laid
+  // so far (_railPend).
+  *_railNetBuildG(k, depth = 0) {
     const w = this.world;
     const N = w.w * w.h;
     if (!this._railTmp || this._railTmp.length !== N) this._railTmp = new Uint8Array(N);
@@ -2063,11 +2103,14 @@ export const modern = {
     this._railNear.fill(0);
     (this._netSig || (this._netSig = {}))[k.id] = this._railSig(k);
     const out = (this.railNet || []).filter((s) => s.kingdom !== k.id);
+    const routes = new Map();
     this._railBlocks();
+    yield;
     for (const kind of ['rail', 'maglev']) {
       const lines = this.rails.filter((l) => l.kingdom === k.id && l.kind === kind);
       if (!lines.length) continue;
       this._railCorridor(k, kind, out);
+      yield;
       const cnt = new Map();
       for (const l of lines) cnt.set(l.a, (cnt.get(l.a) || 0) + 1);
       let root = lines[0].a;
@@ -2086,8 +2129,9 @@ export const modern = {
         // lines had no track at Year 600 and stayed listed for good)
         // (round 33: a town whose lines all run already is held to the looser limit)
         const loose = lines.every((l) => (l.a !== t && l.b !== t) || !l.survey);
-        const seg = this._railBranch(kind, k, R, this.villages[t], tree, mask, false, loose) || this._railBranch(kind, k, R, this.villages[t], tree, mask, true, loose);
+        const seg = (yield* this._railBranchG(kind, k, R, this.villages[t], tree, mask, false, loose)) || (yield* this._railBranchG(kind, k, R, this.villages[t], tree, mask, true, loose));
         if (!seg) continue;
+        this._railPendMark(seg);
         at.set(t, tree.length);
         tree.push(seg);
       }
@@ -2103,7 +2147,7 @@ export const modern = {
         if (l.a === root) P = route(l.b);
         else if (l.b === root) P = route(l.a) && revPts(route(l.a));
         else if (route(l.a) && route(l.b)) P = revPts(route(l.a)).concat(route(l.b));
-        l.pts = P && P.length >= 4 ? P : null; // (trains run on these points: the track's centre)
+        routes.set(l, P && P.length >= 4 ? P : null); // (trains run on these points: the track's centre)
         // a highway along the whole way to the line's town
         const far = l.b === root ? l.a : l.b;
         if (l.highway && at.has(far)) for (let si = at.get(far); si >= 0; si = tree[si].parent) tree[si].hwOn = true;
@@ -2136,8 +2180,10 @@ export const modern = {
           s._hwAcc = null;
         }
         out.push(s);
+        yield;
       }
     }
+    for (const [l, P] of routes) l.pts = P;
     this.railNet = out;
     this._railYIndex();
     if (depth < 3 && this._railDrop(k)) {
@@ -2145,11 +2191,37 @@ export const modern = {
       // guideway went back to rail and every stretch laid still serves a
       // line, the network stands as laid (round 35 laid it again, up to
       // three more times in one tick)
-      if (this._railDropMag || !this._railNetServes(k)) return this._railNetBuild(k, depth + 1);
+      if (this._railDropMag || !this._railNetServes(k)) return yield* this._railNetBuildG(k, depth + 1);
       this._netSig[k.id] = this._railSig(k);
     }
     this._railMaskBuild();
+    this._railPendClear();
     if (!this._railTrial) this._hwAccessLay(k);
+  },
+  // (round 43) the tiles under the stretches of a network build under way,
+  // laid in an earlier tick: no building is placed there before the build
+  // ends (planner._tileFree); cleared when it does
+  _railPendMark(seg) {
+    const w = this.world;
+    const N = w.w * w.h;
+    if (!this._railPend || this._railPend.length !== N) (this._railPend = new Uint8Array(N)), (this._railPendT = []);
+    const M = this._railPend,
+      T = this._railPendT,
+      P = seg.pts;
+    for (let i = 0; i + 1 < P.length; i += 2) {
+      const tx = Math.floor(P[i]),
+        tz = Math.floor(P[i + 1]);
+      if (!w.inBounds(tx, tz)) continue;
+      const t = tz * w.w + tx;
+      if (!M[t]) (M[t] = 1), T.push(t);
+    }
+  },
+  _railPendClear() {
+    const M = this._railPend,
+      T = this._railPendT;
+    if (!M || !T.length) return;
+    for (const t of T) M[t] = 0;
+    T.length = 0;
   },
   // the tiles under the tracks (trams and buses keep to other streets)
   _railMaskBuild() {
@@ -2258,10 +2330,13 @@ export const modern = {
   // could not lay; nothing is dropped meanwhile. The caller undoes the
   // change and builds again when it is not zero.
   _railTry(k) {
+    return runGen(this._railTryG(k));
+  },
+  *_railTryG(k) {
     this._railTrial = { broke: 0 };
     let broke = 0;
     try {
-      this._railNetBuild(k);
+      yield* this._railNetBuildG(k);
       broke = this._railTrial.broke;
       return broke;
     } finally {
@@ -2645,6 +2720,10 @@ export const modern = {
   // over water for a rail line, and the curves drawn tighter, down to the
   // pulled path itself; still never across a square, a core or a building
   _railBranch(kind, k, root, v, tree, mask, retry = false, loose = false) {
+    return runGen(this._railBranchG(kind, k, root, v, tree, mask, retry, loose));
+  },
+  // (round 43: yields after each grid search and each try at the levels)
+  *_railBranchG(kind, k, root, v, tree, mask, retry = false, loose = false) {
     const w = this.world;
     const W = w.w;
     const C = NET[kind];
@@ -2758,9 +2837,16 @@ export const modern = {
         // its streets or round its edge; then the old dear-but-open price)
         const ends = [sx, sy, gx, gy];
         let cost = this._railCost(kind, mask, false, ends);
-        let q = civPath(w, sx, sy, gx, gy, cost, 14000, mc, null, null, climb);
-        if (!near(q)) q = civPath(w, sx, sy, gx, gy, (cost = this._railCost(kind, mask, false, null, ends)), 14000, mc, null, null, climb);
-        if (!near(q)) q = civPath(w, sx, sy, gx, gy, (cost = this._railCost(kind, mask, true, null, ends)), 16000, mc, null, null, climb);
+        let q = yield* civPathG(w, sx, sy, gx, gy, cost, 14000, mc, null, null, climb);
+        yield;
+        if (!near(q)) {
+          q = yield* civPathG(w, sx, sy, gx, gy, (cost = this._railCost(kind, mask, false, null, ends)), 14000, mc, null, null, climb);
+          yield;
+        }
+        if (!near(q)) {
+          q = yield* civPathG(w, sx, sy, gx, gy, (cost = this._railCost(kind, mask, true, null, ends)), 16000, mc, null, null, climb);
+          yield;
+        }
         if (!near(q) && retry && kind === 'rail') {
           const c0 = this._railCost(kind, mask, true, null, ends);
           const wet = (i) => {
@@ -2770,12 +2856,14 @@ export const modern = {
             const b = this._railBlk?.[i];
             return h < SEA_LEVEL + 0.03 && h > SEA_LEVEL - 2.6 && this.use[i] !== USE.BUILDING && !(b >= 253) && b !== 2 ? 6 : Infinity;
           };
-          q = civPath(w, sx, sy, gx, gy, (cost = wet), 16000, mc, null, null, climb);
+          q = yield* civPathG(w, sx, sy, gx, gy, (cost = wet), 16000, mc, null, null, climb);
+          yield;
         }
         if (!near(q)) return null;
         mid = this._railPull(q, cost, hs, GRADE[kind] * APPROACH)
           .slice(0, -1)
           .map((i) => [(i % W) + 0.5, ((i / W) | 0) + 0.5]);
+        yield;
       }
       // (round 29) the straightened, rounded line keeps off every town's
       // square and core too: a corner cut across one is drawn tighter, and a
@@ -2834,6 +2922,7 @@ export const modern = {
       R.last.push([+seg.gradeX.toFixed(2), +seg.fillMax.toFixed(2), n]);
       if (R.last.length > 40) R.last.shift();
       seg = null;
+      yield;
     }
     if (!seg) return null;
     const pts = seg.pts;

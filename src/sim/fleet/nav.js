@@ -39,6 +39,8 @@ const SQ2 = Math.SQRT2;
 // (round 37) cells a voyage search may expand before it is made again along
 // a coarse corridor (_coarseRoute); the answer of a search that ran out
 const VOY_CAP = 4000;
+// (round 43) the longest stretch of a patch made in one update (update())
+const NAV_STRIP = 128;
 const CAPPED = -1;
 const DIRS = [
   [1, 0],
@@ -58,6 +60,7 @@ export class WaterNav {
     this.ice = ice;
     this.version = 0;
     this._dirty = null;
+    this.splitting = false; // (round 43: the last update left the rest of its patch queued)
     this.wrap = false;
     this.build();
   }
@@ -181,7 +184,8 @@ export class WaterNav {
 
   // Patch the graph around the last terrain edits. Returns the touched rect.
   update() {
-    const r = this._dirty?.shift();
+    let r = this._dirty?.shift();
+    this.splitting = false;
     if (!r) return null;
     const W = this.W,
       H = this.H,
@@ -190,6 +194,28 @@ export class WaterNav {
     if ((r.x1 - r.x0) * (r.y1 - r.y0) > W * H * 0.5) {
       this.build();
       return { x0: 0, y0: 0, x1: W - 1, y1: H - 1 };
+    }
+    // (round 43) a long patch (the sea ice's edge right across the Vast
+    // World Map) is made a strip of NAV_STRIP tiles at a time, the rest
+    // kept at the head of the queue for the next update (Fleet runs it on
+    // its next tick): one update of a whole band took up to 46 ms. Each
+    // strip's distances are exact (see _distRect below), so the graph ends
+    // the same as in one go.
+    if (!globalThis.__navStripOff) {
+      const wide = r.x1 - r.x0 + 1,
+        tall = r.y1 - r.y0 + 1;
+      if (Math.max(wide, tall) > NAV_STRIP * 1.5) {
+        let rest;
+        if (wide >= tall) {
+          rest = { x0: r.x0 + NAV_STRIP, y0: r.y0, x1: r.x1, y1: r.y1 };
+          r = { x0: r.x0, y0: r.y0, x1: r.x0 + NAV_STRIP - 1, y1: r.y1 };
+        } else {
+          rest = { x0: r.x0, y0: r.y0 + NAV_STRIP, x1: r.x1, y1: r.y1 };
+          r = { x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y0 + NAV_STRIP - 1 };
+        }
+        this._dirty.unshift(rest);
+        this.splitting = true;
+      }
     }
     const x0 = Math.max(0, r.x0 - DMAX),
       y0 = Math.max(0, r.y0 - DMAX),
@@ -202,7 +228,11 @@ export class WaterNav {
     if (!this._chgAll || this._chgAll.length !== n) this._chgAll = new Uint8Array(n);
     this._chg = globalThis.__navEdgesAll ? null : this._chgAll;
     if (this._chg) this._chg.fill(0);
-    this._distRect(x0, y0, x1, y1, r);
+    // (round 43) the distances are worked out over a window DMAX wider
+    // still, and written back only within DMAX of the edit: a tile at the
+    // window's edge used to be written without seeing the shore just
+    // outside it (open water a tile off a beach read as 12 tiles clear)
+    this._distRect(Math.max(0, x0 - DMAX), Math.max(0, y0 - DMAX), Math.min(W - 1, x1 + DMAX), Math.min(H - 1, y1 + DMAX), r);
     const cx0 = Math.max(0, Math.floor(x0 / C) - 1),
       cy0 = Math.max(0, Math.floor(y0 / C) - 1),
       cx1 = Math.min(this.cw - 1, Math.floor(x1 / C) + 1),
@@ -641,13 +671,21 @@ export class WaterNav {
     // off must all still meet as well (else the patch gives up).
     const firstNew = this._nextComp;
     const reps = [];
+    // (round 43) all the searches of one patch together expand at most
+    // SPEND cells; past that the caller labels everything again (a group
+    // of hundreds of cells along an ice edge could try a 3000-cell search
+    // from each of them)
+    const SPEND = LIM * 6;
+    let spent = 0;
     const check = (g, final) => {
       g = g.filter((c) => ntile[c] >= 0);
       let tried = 0,
         split = false;
       while (g.length > 1 && tried < g.length) {
+        if (spent > SPEND) return false;
         const s = g[tried];
         const r = search(s, g);
+        spent += qn;
         if (r === 1) break; // all still meet
         if (r === -1) {
           tried++; // too big to tell from here: try from another member

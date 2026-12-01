@@ -231,6 +231,16 @@ const LATE_MIN = 10,
 // the year the first realm actually entered when that was late (a leader 31
 // years late into the Industrial era had every follower in within 30 years).
 const LATE_TAIL = 0.75;
+// (round 43) Each world keeps its own years for the modern eras: the year
+// the pacing aims its first realm at lies up to ERA_JITTER years either side
+// of ERA_YEAR (fixed per world and era; the Industrial era only later, as
+// its first realm is often late anyway). The first Modern, Atomic and Future
+// realms entered at Years 325.3, 425.1 and 515.3 on every seed.
+const ERA_JITTER = 4;
+// (round 43) ...and at most ENTRY_CAP realms enter one of the modern eras in
+// any half year: a realm ready past that waits, its knowledge in hand, until
+// the half year since the earlier entries has gone by.
+const ENTRY_CAP = 2;
 
 // Extra research on big maps (planner _bigMap: none on Medium): their realms
 // stay small and far apart, and on their own reached the Enlightened arts
@@ -260,6 +270,25 @@ export const tech = {
     const v = Math.round(this.law('civEraCap', LAST_ERA));
     return Number.isFinite(v) ? Math.max(0, Math.min(LAST_ERA, v)) : LAST_ERA;
   },
+  // (round 43) this world's year for an era (see ERA_JITTER)
+  _eraYear(e) {
+    const base = ERA_YEAR[e];
+    if (base == null || e < 4) return base;
+    const Y = this._eraYearC || (this._eraYearC = {});
+    if (Y[e] == null) {
+      const u = followShare(((this.game.params?.seed ?? 1) * 7919 + 13) | 0, e + 40);
+      Y[e] = base + (e === 4 ? u : u * 2 - 1) * ERA_JITTER;
+    }
+    return Y[e];
+  },
+  // (round 43) how many realms entered era e in the half year before `year`
+  _eraCrowd(e, year) {
+    const L = this._eraLog?.[e];
+    if (!L) return 0;
+    let n = 0;
+    for (const y of L) if (y > year - 0.5) n++;
+    return n;
+  },
   hasTech(kid, techId) {
     const k = this.kingdoms[kid];
     return !!(k && k.techs && k.techs.has(techId));
@@ -275,23 +304,34 @@ export const tech = {
     const k = this.kingdoms[kid];
     if (!k?.techs) return 1;
     let m = key === 'work' || key === 'harvest' || key === 'build' ? 1 + Math.min(0.5, (k.mastery || 0) * 0.03) : 1;
-    for (const id of k.techs) {
-      const e = techById[id]?.effects;
-      if (e && typeof e[key] === 'number') m *= e[key];
-    }
+    m *= this._techFx(k, key, false);
     if (k.wonderFx?.[key]) m *= k.wonderFx[key];
     return m;
   },
   techAdd(kid, key) {
     const k = this.kingdoms[kid];
     if (!k?.techs) return 0;
-    let a = 0;
-    for (const id of k.techs) {
-      const e = techById[id]?.effects;
-      if (e && typeof e[key] === 'number') a += e[key];
-    }
+    let a = this._techFx(k, key, true);
     if (k.wonderFx?.[key + '+']) a += k.wonderFx[key + '+'];
     return a;
+  },
+  // (round 43) the product (or sum) of an effect over the arts a realm
+  // knows, kept until it learns another: towns asked it a dozen times a
+  // tick, each a walk over sixty arts by Year 600
+  _techFx(k, key, add) {
+    let C = k._techFxC;
+    if (!C || C.s !== k.techs || C.n !== k.techs.size) C = k._techFxC = { s: k.techs, n: k.techs.size, mul: new Map(), add: new Map() };
+    const M = add ? C.add : C.mul;
+    let v = M.get(key);
+    if (v === undefined) {
+      v = add ? 0 : 1;
+      for (const id of k.techs) {
+        const e = techById[id]?.effects;
+        if (e && typeof e[key] === 'number') v = add ? v + e[key] : v * e[key];
+      }
+      M.set(key, v);
+    }
+    return v;
   },
   // Best weapon/armour material the kingdom can forge.
   bestMaterial(kid) {
@@ -585,7 +625,8 @@ export const tech = {
     // that era is lifted until one enters, and the leader is hurried the
     // harder the later it is.
     const nextE = top + 1;
-    const overdue = ERA_YEAR[nextE] != null && nextE <= this.eraCap() && year > ERA_YEAR[nextE] / tsp ? year - ERA_YEAR[nextE] / tsp : 0;
+    const eyN = this._eraYear(nextE);
+    const overdue = eyN != null && nextE <= this.eraCap() && year > eyN / tsp ? year - eyN / tsp : 0;
     // (the holds lift after two years' grace, so an era its leader enters
     // on time keeps its followers' own years: a burst of held realms would
     // enter with it)
@@ -593,7 +634,7 @@ export const tech = {
     // (round 37: from the Industrial era on, too; the realm with the most
     // arts could not finish the Industrial ones in time, and the era came at
     // 246 and 256 while the realm nearest to it was held to its own year)
-    if (ERA_YEAR[nextE] != null && (nextE >= 4 || overdue > 0)) {
+    if (eyN != null && (nextE >= 4 || overdue > 0)) {
       let best = null,
         be = Infinity;
       for (const k of this.kingdoms) {
@@ -710,7 +751,8 @@ export const tech = {
       const next = (k.era || 0) + 1;
       k.eraHold = 0;
       k.eraEta = Infinity;
-      if (rt && ERA_YEAR[next] != null && next <= this.eraCap() && gain > 0) {
+      const ey = this._eraYear(next);
+      if (rt && ey != null && next <= this.eraCap() && gain > 0) {
         const ts = tsp;
         const lead = k === leader;
         // an overdue era no realm has entered: no follower's delay (no hold)
@@ -734,13 +776,13 @@ export const tech = {
         if (!(lead || (open && !late4)) && next >= 4) {
           const q = this._lateRank(k, next, lore, ranks);
           if (q > LATE_TAIL) {
-            const lo = Math.ceil((ERA_YEAR[next] + 1) / 100) * 100 - ERA_YEAR[next] - 15,
+            const lo = Math.ceil((ey + 1) / 100) * 100 - ey - 15,
               hi = LATE_TOTAL - 5;
             delay = Math.max(delay, lo + ((hi - lo) * (q - LATE_TAIL)) / (1 - LATE_TAIL));
           }
         }
         const first = lead ? null : this._eraFirstY?.[next];
-        const target = Math.max(ERA_YEAR[next] / ts, first ?? 0) + delay / ts;
+        const target = Math.max(ey / ts, first ?? 0) + delay / ts;
         const eta = this._eraNeed(k) / ((Math.min(gain, eraGain) / dt) * YEAR);
         k.eraEta = eta;
         const left = target - year;
@@ -801,7 +843,7 @@ export const tech = {
       }
       const t = techById[k.researching];
       if (t && k.knowledge >= t.cost) {
-        if (k.eraHold > year && this._entersEra(k, t)) {
+        if ((k.eraHold > year || ((k.era || 0) >= 3 && this._eraCrowd((k.era || 0) + 1, year) >= ENTRY_CAP)) && this._entersEra(k, t)) {
           // held: the knowledge waits in hand (no more than the art's price)
           k.knowledge = t.cost;
           continue;
@@ -893,6 +935,13 @@ export const tech = {
       // (round 37) the year the first realm entered (the followers' own years count from it when late)
       const fy = this._eraFirstY || (this._eraFirstY = {});
       if (fy[k.era] == null) fy[k.era] = this.game.time.total / YEAR;
+      // (round 43) the modern eras' recent entries (ENTRY_CAP)
+      if (k.era >= 4) {
+        const EL = this._eraLog || (this._eraLog = {});
+        const L = EL[k.era] || (EL[k.era] = []);
+        L.push(this.game.time.total / YEAR);
+        if (L.length > 8) L.shift();
+      }
       if (!silent) {
         const icon = ['🏛', '🏛', '🏛', '🏛', '🏭', '💡', '⚛', '🌌'][k.era] || '🏛';
         this._note(`${icon} ${this._kn(k)} enters the ${ERAS[k.era].name} era`, 'good', this._kingdomPos(k), 'era' + k.id + k.era, 1);
