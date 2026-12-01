@@ -180,6 +180,8 @@ export class Civilization {
     this.history = []; // full civ chronicle: {t, text, kind, x, z}
     this._techFirst = new Set();
     this._eraFirstY = null; // (tech.js: the year the first realm entered each era, for this world)
+    this._eraLog = null; // (tech.js: the modern eras' latest entries, ENTRY_CAP)
+    this._eraYearC = null; // (tech.js: this world's era years, ERA_JITTER)
     this._initModern(); // rails, power lines (modern.js)
     this._initCultures();
     this.battles = [];
