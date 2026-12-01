@@ -1,7 +1,7 @@
 import { TILE, SEA_LEVEL, FLORA, FLORA_INFO } from '../../world/constants.js';
 import { BUILDING_TYPES } from './catalog.js';
 import { USE, YEAR, clamp } from './util.js';
-import { civPath } from './pathing.js';
+import { civPathG, civPathGReset } from './pathing.js';
 import { TECHS } from './tech.js';
 import { BREADTH_FIRST } from './breadth.js';
 import { BUILDING } from '../../core/scale.js';
@@ -873,6 +873,7 @@ export const modern = {
     this._railTrial = null;
     this._railPend = null;
     this._railPendT = null;
+    civPathGReset();
   },
 
   // ------------------------------------------------------------ queries
@@ -2567,14 +2568,14 @@ export const modern = {
         // its streets or round its edge; then the old dear-but-open price)
         const ends = [sx, sy, gx, gy];
         let cost = this._railCost(kind, mask, false, ends);
-        let q = civPath(w, sx, sy, gx, gy, cost, 14000, mc, null, null, climb);
+        let q = yield* civPathG(w, sx, sy, gx, gy, cost, 14000, mc, null, null, climb);
         yield;
         if (!near(q)) {
-          q = civPath(w, sx, sy, gx, gy, (cost = this._railCost(kind, mask, false, null, ends)), 14000, mc, null, null, climb);
+          q = yield* civPathG(w, sx, sy, gx, gy, (cost = this._railCost(kind, mask, false, null, ends)), 14000, mc, null, null, climb);
           yield;
         }
         if (!near(q)) {
-          q = civPath(w, sx, sy, gx, gy, (cost = this._railCost(kind, mask, true, null, ends)), 16000, mc, null, null, climb);
+          q = yield* civPathG(w, sx, sy, gx, gy, (cost = this._railCost(kind, mask, true, null, ends)), 16000, mc, null, null, climb);
           yield;
         }
         if (!near(q) && retry && kind === 'rail') {
@@ -2586,7 +2587,7 @@ export const modern = {
             const b = this._railBlk?.[i];
             return h < SEA_LEVEL + 0.03 && h > SEA_LEVEL - 2.6 && this.use[i] !== USE.BUILDING && !(b >= 253) && b !== 2 ? 6 : Infinity;
           };
-          q = civPath(w, sx, sy, gx, gy, (cost = wet), 16000, mc, null, null, climb);
+          q = yield* civPathG(w, sx, sy, gx, gy, (cost = wet), 16000, mc, null, null, climb);
           yield;
         }
         if (!near(q)) return null;
