@@ -122,8 +122,9 @@ const HW_END_CROSS = 0.16;
 const HW_OPEN = 2;
 const HW_RUN_MIN = 4;
 // (round 41) the longest street (tiles) laid on from a highway's end to its
-// town's streets where none lies on its line (_hwMask)
-const HW_ACCESS = 4;
+// town's streets where none lies on its line (_hwMask; round 43: 6, it
+// was 4)
+const HW_ACCESS = 6;
 // (round 41) a highway's end stands on a town's road at most this far
 // (tiles) past the edge of the town's paving
 const HW_TOWN = 2.5;
@@ -134,6 +135,11 @@ const HW_SLACK = 0.12;
 const HW_END_T = 1.0;
 // (round 39) a highway never runs within this of another's centre line
 const HW_TWIN = 0.7;
+// (round 43) a run that cannot be laid whole is cut back to its longest
+// clean piece at least HW_PIECE tiles long between two of its ends
+// (hwLevels), levelling it at most HW_TRIES times
+const HW_PIECE = 7;
+const HW_TRIES = 48;
 // the deck's half width, shoulders and all (InfraRenderer: HW_W / 2 + 0.14)
 const HW_HALF = 0.45;
 // (round 37) a line's end stands at most this far off its level over the
@@ -563,15 +569,31 @@ function shareLevels(seg, up) {
 // The highway's deck beside a track (round 33): level across at the highest
 // ground under it, under the road's grade cap along it, each run starting
 // and ending at grade where it meets its streets. seg.hy (NaN off the
-// runs), seg.htun (1: in a tunnel, or null)
+// runs), seg.htun (1: in a tunnel, or null), seg.hwWhy (the runs refused or
+// cut back, and why: the probes read it).
+// Round 43: a run that cannot be laid whole (an end in a dip it cannot ramp
+// down into at the road's grade, a hill past its end, a bore near it) is
+// cut back to its longest clean piece of at least HW_PIECE tiles between
+// two of the ends _hwMask found along it (seg.hwCand: the near side of
+// each street it crosses, or a point a short street can be laid on from to
+// the town's), and the pieces left either side are tried too (round 41
+// refused the whole run, and no highway stood on either test seed by Year
+// 600). A build keeps its pieces (seg.hwM); a relevel after a ground edit
+// levels those again, each whole, and one that fails is left out only
+// until the next relevel (round 41 levelled the mask the last levelling
+// left, so a run refused once, by a plot levelled beside its end say, was
+// gone for good).
 function hwLevels(w, seg) {
-  const P = seg.pts,
-    hw = seg.hw;
+  const P = seg.pts;
   const n = P.length / 2;
+  const fresh = !!seg._hwFresh;
+  if (!fresh && seg.hwM && seg.hwM.length === n) seg.hw = Uint8Array.from(seg.hwM);
+  const hw = seg.hw;
+  const M = Uint8Array.from(hw);
   const hy = new Float32Array(n).fill(NaN);
-  const why = [];
+  const why = fresh && seg._hwMaskWhy ? seg._hwMaskWhy.slice() : [];
   let htun = null;
-  const SO = 0.45; // the deck's half width, shoulders and all (InfraRenderer)
+  const SO = HW_HALF;
   // (a branch whose road joins its trunk's at the switch: round 39, only
   // where the trunk's deck runs on past the switch either way, out in the
   // open, and the branch's deck starts at its level; round 38's ran on to
@@ -579,13 +601,156 @@ function hwLevels(w, seg) {
   // step up or down, a deck ending in mid-air)
   const joinY = hwJoin(seg);
   const joins = joinY != null;
-  const C = [],
-    N = [];
+  // the ground at each point: under the deck's centre (gc), its highest
+  // and lowest across it (h3, glo), the highest across halfway to the
+  // point before (mp), the step from it (ds)
+  const gc = new Float32Array(n),
+    h3 = new Float32Array(n),
+    glo = new Float32Array(n),
+    mp = new Float32Array(n).fill(-Infinity),
+    ds = new Float32Array(n);
+  let px = 0,
+    pz = 0,
+    pnx = 0,
+    pnz = 0;
   for (let i = 0; i < n; i++) {
-    C.push(hwPoint(P, i));
+    const [x, z] = hwPoint(P, i);
     const [tx, tz] = tanAt(P, i);
-    N.push([-tz, tx]);
+    const nx = -tz,
+      nz = tx;
+    const hc = w.heightAt(x, z),
+      hl = w.heightAt(x + nx * SO, z + nz * SO),
+      hr = w.heightAt(x - nx * SO, z - nz * SO);
+    gc[i] = hc;
+    h3[i] = Math.max(hc, hl, hr);
+    glo[i] = Math.min(hc, hl, hr);
+    if (i) {
+      const d = Math.hypot(x - px, z - pz);
+      ds[i] = d > 40 ? 1e3 : d;
+      if (Math.abs(x - px) <= 3) {
+        const mx = (x + px) / 2,
+          mz = (z + pz) / 2;
+        // (across at both points' normals: the two steps' own widths)
+        for (const o of [0, SO, -SO]) mp[i] = Math.max(mp[i], w.heightAt(mx + nx * o, mz + nz * o), w.heightAt(mx + pnx * o, mz + pnz * o));
+      }
+    }
+    (px = x), (pz = z), (pnx = nx), (pnz = nz);
   }
+  // Level the run from a to b (points, inclusive) as one piece at least
+  // minLen tiles long: {y, tun}, or why not {why, at} (at: 'a' its start
+  // end, 'b' its far end, or the point inside it that broke it)
+  const no = (why, at) => ({ why, at });
+  const fit = (a, b, minLen) => {
+    const m = b - a + 1;
+    if (m < 2) return no('short', 'a');
+    const g = new Float32Array(m),
+      gk = new Float32Array(m),
+      f = new Float32Array(m),
+      lo = new Float32Array(m).fill(-Infinity),
+      dk = new Float32Array(m),
+      land = new Uint8Array(m);
+    for (let k = 0; k < m; k++) {
+      const i = a + k;
+      let hm = h3[i];
+      if (k) hm = Math.max(hm, mp[i]);
+      if (k < m - 1) hm = Math.max(hm, mp[i + 1]);
+      const wet = M[i] === 2 || gc[i] < SEA_LEVEL;
+      g[k] = hm;
+      gk[k] = gc[i];
+      land[k] = wet ? 0 : 1;
+      f[k] = wet ? Math.max(SEA_LEVEL + 0.3 * BUILDING.scale, hm + 0.035) : hm + 0.035;
+      if (wet) lo[k] = f[k];
+      if (k) dk[k] = ds[i];
+    }
+    const joinA = a === 0 && joins;
+    // (round 41: a highway keeps its grade; round 40 let a run break it
+    // by as much as a railway may, and its deck draped down hillsides
+    // over the ground, the grass poking through its edge)
+    const y0 = joinA ? joinY : f[0];
+    const r = gradeLevelsW(HW_SLACK, FILL_MAX.rail, g, gk, f, lo, land, dk, GRADE.road, 0.035, HW_COVER, y0, f[m - 1]);
+    if (r.ex > HW_SLACK) {
+      // (the step inside that breaks the grade most; or, where the level
+      // cannot come down or up to an end, the point past the stretch it
+      // climbs at the grade's cap to meet it, a crest or a dip it stands
+      // clear of: no piece runs across it)
+      const e0 = Math.abs(r.y[0] - y0),
+        e1 = Math.abs(r.y[m - 1] - f[m - 1]);
+      let worst = 0,
+        wk = 1;
+      for (let k = 1; k < m; k++) {
+        const e = Math.abs(r.y[k] - r.y[k - 1]) - (r.tun?.[k] && r.tun[k - 1] ? GRADE.road * BORE : GRADE.road * APPROACH) * dk[k];
+        if (e > worst) (worst = e), (wk = k);
+      }
+      if (Math.max(e0, e1) - 0.08 >= worst) {
+        const st = e0 >= e1 ? 1 : -1;
+        let k = st > 0 ? 1 : m - 2;
+        while (k > 0 && k < m - 1 && Math.abs(r.y[k] - r.y[k - st]) >= 0.85 * GRADE.road * dk[st > 0 ? k : k + 1]) k += st;
+        wk = k;
+      }
+      return no('grade', a + wk);
+    }
+    if (r.fill > FILL_MAX.rail) {
+      let wk = 0;
+      for (let k = 0; k < m; k++) if (land[k] && !r.tun?.[k] && r.y[k] - f[k] > r.y[wk] - f[wk]) wk = k;
+      return no('fill', a + wk);
+    }
+    const y = Float32Array.from(r.y);
+    // (round 41) each end stands where the sim chose it, on the near side
+    // of a town's street (_hwMask), and is never cut back off it: a piece
+    // whose end is over the water, on ground falling steeply across the
+    // deck, within HW_OPEN of a bore or in one is not built, nor a stub
+    // too short. The last stretch comes down to the street on a ramp at
+    // the road's approach grade, its centre a little into the ground at
+    // the end; a piece whose ramp would run into the ground short of its
+    // last tile (where the deck turns to lie on the ground across,
+    // InfraRenderer) is not built either.
+    const k0 = 0,
+      k1 = m - 1;
+    const endBad = (k) => !land[k] || g[k] - glo[a + k] > HW_END_CROSS;
+    let runLen = 0;
+    for (let k = k0 + 1; k <= k1; k++) runLen += Math.min(dk[k], 3);
+    if (k1 - k0 < 6 || runLen < minLen) return no('short', 'a');
+    if (r.tun) {
+      if (r.tun[k0]) return no('bore', 'a');
+      if (r.tun[k1]) return no('bore', 'b');
+      for (const [e, st] of [
+        [k0, 1],
+        [k1, -1],
+      ]) {
+        if (st > 0 && joinA) continue;
+        for (let k = e, d = 0; k >= k0 && k <= k1 && d <= HW_OPEN; k += st) {
+          if (k !== e) d += Math.min(dk[st > 0 ? k : k + 1], 3);
+          if (r.tun[k]) return no('bore', st > 0 ? 'a' : 'b');
+        }
+      }
+    }
+    if (!joinA && endBad(k0)) return no('end', 'a');
+    if (endBad(k1)) return no('end', 'b');
+    let bad = false;
+    const ramp = (e, dir) => {
+      const t = gk[e] - HW_RAMP_DIP;
+      let d = 0;
+      for (let k = e; k >= k0 && k <= k1; k += dir) {
+        if (k !== e) d += Math.min(dk[dir > 0 ? k : k + 1], 3);
+        const v = t + d * GRADE.road * 1.5;
+        if (v >= y[k]) break;
+        if (d > HW_END_T && v < g[k] + 0.01) bad = true;
+        y[k] = v;
+      }
+    };
+    if (!joinA) ramp(k0, 1);
+    if (bad) return no('ramp', 'a');
+    ramp(k1, -1);
+    if (bad) return no('ramp', 'b');
+    return { y, tun: r.tun };
+  };
+  const pieces = [];
+  const cands = fresh ? seg.hwCand || [] : [];
+  const arc = (a, b) => {
+    let d = 0;
+    for (let k = a + 1; k <= b; k++) d += Math.min(ds[k], 3);
+    return d;
+  };
   for (let a = 0; a < n; ) {
     if (!hw[a]) {
       a++;
@@ -593,125 +758,95 @@ function hwLevels(w, seg) {
     }
     let b = a;
     while (b < n && hw[b]) b++;
-    const m = b - a;
-    if (m >= 2) {
-      const g = new Float32Array(m),
-        gc = new Float32Array(m),
-        f = new Float32Array(m),
-        lo = new Float32Array(m).fill(-Infinity),
-        ds = new Float32Array(m),
-        land = new Uint8Array(m),
-        glo = new Float32Array(m);
-      for (let k = 0; k < m; k++) {
-        const i = a + k;
-        const [x, z] = C[i],
-          [nx, nz] = N[i];
-        const hc = w.heightAt(x, z),
-          hl = w.heightAt(x + nx * SO, z + nz * SO),
-          hr = w.heightAt(x - nx * SO, z - nz * SO);
-        glo[k] = Math.min(hc, hl, hr);
-        let hm = Math.max(hc, hl, hr);
-        for (const j of [i - 1, i + 1]) {
-          if (j < a || j >= b || Math.abs(C[j][0] - x) > 3) continue;
-          const mx = (x + C[j][0]) / 2,
-            mz = (z + C[j][1]) / 2;
-          for (const o of [0, SO, -SO]) hm = Math.max(hm, w.heightAt(mx + nx * o, mz + nz * o));
+    const lo = a,
+      hi = b - 1;
+    a = b;
+    const c = cands.find((e) => e.a === lo && e.b === hi);
+    if (!c) {
+      // (a relevel: the piece the build kept, whole)
+      const r = fit(lo, hi, HW_RUN_MIN);
+      if (r.why) why.push(r.why);
+      else pieces.push([lo, hi, r]);
+      continue;
+    }
+    // the run between the ends _hwMask chose first; failing that, its
+    // longest clean piece between two candidate ends, then the longest in
+    // what is left either side of it (a point apart, so each stays a run).
+    // A piece refused at one of its ends rules that end out; one refused
+    // inside, every piece across that point
+    let tries = 0;
+    const badS = new Set(),
+      badE = new Set(),
+      cross = [];
+    const solve = (p, q) => {
+      const S = c.S.filter((k) => k >= p && k <= q),
+        E = c.E.filter((k) => k >= p && k <= q);
+      const pairs = [];
+      for (const s of S)
+        for (const e of E) {
+          if (e - s < 6) continue;
+          const L = arc(s, e);
+          if (L >= HW_PIECE) pairs.push([s, e, L]);
         }
-        const wet = hw[i] === 2 || hc < SEA_LEVEL;
-        g[k] = hm;
-        gc[k] = hc;
-        land[k] = wet ? 0 : 1;
-        f[k] = wet ? Math.max(SEA_LEVEL + 0.3 * BUILDING.scale, hm + 0.035) : hm + 0.035;
-        if (wet) lo[k] = f[k];
-        if (k) {
-          const d = Math.hypot(x - C[i - 1][0], z - C[i - 1][1]);
-          ds[k] = d > 40 ? 1e3 : d;
-        }
-      }
-      const joinA = a === 0 && joins;
-      // (round 41: a highway keeps its grade; round 40 let a run break it
-      // by as much as a railway may, and its deck draped down hillsides
-      // over the ground, the grass poking through its edge)
-      const r = gradeLevelsW(HW_SLACK, FILL_MAX.rail, g, gc, f, lo, land, ds, GRADE.road, 0.035, HW_COVER, joinA ? joinY : f[0], f[m - 1]);
-      // (a run that would break the road's grade, or stand on piers taller
-      // than a line may, is not built: the track runs on without it)
-      if (r.ex > HW_SLACK || r.fill > FILL_MAX.rail) {
-        why.push(r.ex > HW_SLACK ? 'grade' : 'fill');
-        for (let k = 0; k < m; k++) hw[a + k] = 0;
-        a = b;
-        continue;
-      }
-      const y = Float32Array.from(r.y);
-      // (round 41) each end stands where the sim chose it, on the near side
-      // of a town's street (_hwMask), and is never cut back off it: a run
-      // whose end is over the water, on ground falling steeply across the
-      // deck, within HW_OPEN of a bore or in one is not built, nor a stub
-      // shorter than HW_RUN_MIN (round 39 cut ends back off the water and
-      // steep ground, and they stopped short of their streets in fields).
-      // The last stretch comes down to the street on a ramp at the road's
-      // approach grade, its centre a little into the ground at the end; a
-      // run whose ramp would run into the ground short of its last tile
-      // (where the deck turns to lie on the ground across, InfraRenderer)
-      // is not built either (round 40 kept its deck just over the ground
-      // under its centre line there, draped down the slope).
-      const k0 = 0,
-        k1 = m - 1;
-      const endBad = (k) => !land[k] || g[k] - glo[k] > HW_END_CROSS;
-      let nearBore = false;
-      if (r.tun)
-        for (const [e, st] of [
-          [k0, 1],
-          [k1, -1],
-        ]) {
-          if (st > 0 && joinA) continue;
-          for (let k = e, d = 0; k >= k0 && k <= k1 && d <= HW_OPEN; k += st) {
-            if (k !== e) d += Math.min(ds[st > 0 ? k : k + 1], 3);
-            if (r.tun[k]) nearBore = true;
-          }
-        }
-      let runLen = 0;
-      for (let k = k0 + 1; k <= k1; k++) runLen += Math.min(ds[k], 3);
-      let bad = k1 - k0 < 6 || runLen < HW_RUN_MIN || nearBore || (r.tun && (r.tun[k0] || r.tun[k1])) || (!joinA && endBad(k0)) || endBad(k1);
-      const ramp = (e, dir) => {
-        const t = gc[e] - HW_RAMP_DIP;
-        let d = 0;
-        for (let k = e; k >= k0 && k <= k1; k += dir) {
-          if (k !== e) d += Math.min(ds[dir > 0 ? k : k + 1], 3);
-          const v = t + d * GRADE.road * 1.5;
-          if (v >= y[k]) break;
-          if (d > HW_END_T && v < g[k] + 0.01) bad = true;
-          y[k] = v;
-        }
-      };
-      if (bad) why.push(k1 - k0 < 6 || runLen < HW_RUN_MIN ? 'short' : nearBore || r.tun?.[k0] || r.tun?.[k1] ? 'bore' : 'end');
-      else {
-        if (!joinA) ramp(k0, 1);
-        if (!bad) ramp(k1, -1);
-        if (bad) why.push('ramp');
-      }
-      if (bad) {
-        for (let k = 0; k < m; k++) hw[a + k] = 0;
-        a = b;
-        continue;
-      }
-      for (let k = 0; k < m; k++) {
-        if (k < k0 || k > k1) {
-          hw[a + k] = 0;
+      pairs.sort((u, v) => v[2] - u[2]);
+      for (const [s, e] of pairs) {
+        if (badS.has(s) || badE.has(e) || cross.some((t) => t > s && t < e)) continue;
+        if (tries++ >= HW_TRIES) return;
+        const r = fit(s, e, HW_PIECE);
+        if (r.why) {
+          // (a point at an end: that end)
+          if (r.at === 'a' || r.at === s) badS.add(s);
+          else if (r.at === 'b' || r.at === e) badE.add(e);
+          else cross.push(r.at);
           continue;
         }
-        hy[a + k] = y[k];
+        pieces.push([s, e, r]);
+        why.push('cut');
+        solve(p, s - 2);
+        solve(e + 2, q);
+        return;
       }
-      if (r.tun) {
-        if (!htun) htun = new Uint8Array(n);
-        for (let k = k0; k <= k1; k++) htun[a + k] = r.tun[k];
+    };
+    if (c.a0 >= 0 && c.b0 >= 0) {
+      tries++;
+      const r = fit(c.a0, c.b0, HW_RUN_MIN);
+      if (!r.why) {
+        pieces.push([c.a0, c.b0, r]);
+        continue;
       }
+      why.push(r.why);
+      if (r.at === 'a') badS.add(c.a0);
+      else if (r.at === 'b') badE.add(c.b0);
+      else cross.push(r.at);
+    } else why.push('noend');
+    const n0 = pieces.length;
+    solve(lo, hi);
+    if (pieces.length === n0) why.push('none');
+  }
+  hw.fill(0);
+  const acc = [];
+  for (const [s, e, r] of pieces) {
+    for (let k = s; k <= e; k++) {
+      hw[k] = M[k];
+      hy[k] = r.y[k - s];
     }
-    a = b;
+    if (r.tun) {
+      if (!htun) htun = new Uint8Array(n);
+      for (let k = s; k <= e; k++) htun[k] = r.tun[k - s];
+    }
+    // (the short streets laid on from its ends, _hwAccessLay)
+    for (const c of cands) for (const k of [s, e]) if (c.acc?.has(k)) acc.push({ k, tiles: c.acc.get(k) });
   }
   seg.hy = hy;
   seg.htun = htun;
-  // (the runs not built, and why: the probes read it)
   seg.hwWhy = why;
+  if (fresh) {
+    seg.hwM = Uint8Array.from(hw);
+    seg._hwAcc = acc;
+    seg._hwFresh = false;
+    seg.hwCand = null;
+    seg._hwMaskWhy = null;
+  }
 }
 
 // (round 39) the level of the trunk's highway deck at a branch's switch
@@ -3004,15 +3139,18 @@ export const modern = {
     const C = [];
     // 0 blocked (a building), 1 open country, 2 in a town, 3 water
     const st = new Uint8Array(n);
-    // (round 41) a building, a ruin or a town's plot anywhere under the
-    // deck's width blocks it (round 40 read only the tile under its centre
-    // line: a deck ran under the edge of a block and through a plot)
+    // (round 41) a building or a ruin anywhere under the deck's width
+    // blocks it (round 40 read only the tile under its centre line: a deck
+    // ran under the edge of a block). Round 43: a farm's plot does not: the
+    // highway takes its strip of the field, the plot's tiles under its
+    // deck given up when it is laid (_hwAccessLay); round 41 refused a run
+    // over any plot, and the fields round every town cut each run short
     const lot = (x, z) => {
       const tx = Math.floor(x),
         tz = Math.floor(z);
       if (!w.inBounds(tx, tz)) return false;
       const u = this.use[tz * W + tx];
-      return u === USE.BUILDING || u === USE.PLOT || u === USE.RUIN;
+      return u === USE.BUILDING || u === USE.RUIN;
     };
     for (let i = 0; i < n; i++) C[i] = hwPoint(P, i);
     for (let i = 0; i < n; i++) {
@@ -3183,7 +3321,11 @@ export const modern = {
     const paved = [];
     for (const v of towns) if ((this.kingdoms[v.kingdom]?.era || 0) >= 4 && v.roadTiles?.length) paved.push([v.cx, v.cz, this._pavedRadius(v) + HW_TOWN]);
     const inPaving = (tx, tz) => paved.some(([x, z, R]) => (tx + 0.5 - x) ** 2 + (tz + 0.5 - z) ** 2 <= R * R);
-    const isStreet = (t) => this.use[t] === USE.ROAD && w.height[t] >= SEA_LEVEL + 0.02;
+    // (round 43: not a road laid under a highway's own deck, _widenAlong:
+    // after a rebuild an end walked along its own old road to the edge of
+    // the paving, and every point of it read as a street)
+    const own = this._hwRoad;
+    const isStreet = (t) => this.use[t] === USE.ROAD && w.height[t] >= SEA_LEVEL + 0.02 && !own?.has(t);
     const street = (i) => {
       const tx = Math.floor(C[i][0]),
         tz = Math.floor(C[i][1]);
@@ -3199,13 +3341,16 @@ export const modern = {
     // the town's: that street is laid with the highway (its tiles, from
     // the deck's end on), so the deck ends on a street running on into the
     // town (_hwAccessLay). Null, or the tiles.
-    const open = (t, tx, tz) => !other.has(t) && !(this.railMask?.[t] & 11) && !this.keepClear?.[t] && !this.airZone?.[t] && this._roadOK(tx, tz) && inPaving(tx, tz);
+    // (round 43: over a farm's plot too, which gives up the tiles, layRoad;
+    // round 41's short streets stopped at the fields round every town)
+    const free = (t) => this.use[t] === USE.FREE || this.use[t] === USE.PLOT;
+    const open = (t, tx, tz) => !other.has(t) && !(this.railMask?.[t] & 11) && !this.keepClear?.[t] && !this.airZone?.[t] && (this.use[t] === USE.PLOT ? w.height[t] >= SEA_LEVEL + 0.05 : this._roadOK(tx, tz)) && inPaving(tx, tz);
     const access = (i) => {
       const tx = Math.floor(C[i][0]),
         tz = Math.floor(C[i][1]);
       if (!w.inBounds(tx, tz)) return null;
       const t0 = tz * W + tx;
-      if (this.use[t0] !== USE.FREE || !open(t0, tx, tz)) return null;
+      if (!free(t0) || !open(t0, tx, tz)) return null;
       const prev = new Map([[t0, -1]]);
       let ring = [t0];
       for (let d = 0; d < HW_ACCESS && ring.length; d++) {
@@ -3226,7 +3371,7 @@ export const modern = {
               for (let q = t; q >= 0; q = prev.get(q)) path.push(q);
               return path;
             }
-            if (this.use[u] !== USE.FREE || !open(u, x + ox, z + oz)) continue;
+            if (!free(u) || !open(u, x + ox, z + oz)) continue;
             prev.set(u, t);
             nx.push(u);
           }
@@ -3235,7 +3380,20 @@ export const modern = {
       }
       return null;
     };
-    const acc = [];
+    // (each tile's short street, once)
+    const accT = new Map();
+    const accessAt = (k) => {
+      const t = Math.floor(C[k][1]) * W + Math.floor(C[k][0]);
+      if (!accT.has(t)) accT.set(t, access(k));
+      return accT.get(t);
+    };
+    // (round 43) each run's ends: the two chosen below (a0, b0), and the
+    // others along it where a piece of it could end should it not be laid
+    // whole (hwLevels): S where a piece may start, E where one may end
+    // (the near side of each street it crosses, or a point a short street
+    // can be laid on from), with each point's short street (acc)
+    const cand = [],
+      whyM = [];
     // a branch starts on its trunk: its highway joins the trunk's there
     // (round 39: where the trunk's deck runs past the switch, hwJoin)
     const jA = hwJoin(s) != null;
@@ -3266,6 +3424,7 @@ export const modern = {
       // to the street nearest its end, at the edge of that street the deck
       // comes from (round 40: an end ran on across a street to the lawn on
       // the far side, its kerb walls over the carriageway)
+      const A = new Map();
       const endAt = (from, st1, lim) => {
         // (k short of lim, back along the run from its end)
         const ok = (k) => k >= 0 && k < n && (st1 < 0 ? k < lim : k > lim);
@@ -3275,8 +3434,8 @@ export const modern = {
           return k;
         };
         const viaAccess = (k) => {
-          const path = access(k);
-          if (path) acc.push({ k, tiles: path });
+          const path = accessAt(k);
+          if (path) A.set(k, path);
           return !!path;
         };
         // out from the run (from: its last point, st1: the way out) to a
@@ -3293,25 +3452,90 @@ export const modern = {
         for (let k = from - st1, c = 0; ok(k) && c < 10; k -= st1, c++) if (viaAccess(k)) return k;
         return -1;
       };
-      let a = i === 0 && jA ? 0 : endAt(i, -1, j);
-      let b = a < 0 ? -1 : endAt(j - 1, 1, a);
-      if (a >= 0 && b >= 0 && b - a >= 8) for (let m = a; m <= b; m++) hw[m] = st[m] === 3 ? 2 : 1;
-      i = Math.max(j, b + 1);
+      const a = i === 0 && jA ? 0 : endAt(i, -1, j);
+      const b = endAt(j - 1, 1, a >= 0 ? a : i - 1);
+      const lo = a >= 0 ? a : i,
+        hi = b >= 0 ? b : j - 1;
+      const S = a >= 0 ? [a] : [],
+        E = b >= 0 ? [b] : [];
+      if (hi - lo >= 8) {
+        for (let k = lo; k <= hi; ) {
+          if (!street(k)) {
+            k++;
+            continue;
+          }
+          let q = k;
+          while (q < hi && street(q + 1)) q++;
+          if (k > lo) E.push(k);
+          if (q < hi) S.push(q);
+          k = q + 1;
+        }
+        for (let k = lo; k <= hi; k++) {
+          if (st[k] === 3 || street(k)) continue;
+          const path = accessAt(k);
+          if (path) {
+            A.set(k, path);
+            S.push(k);
+            E.push(k);
+          }
+        }
+      }
+      const S2 = [...new Set(S)].sort((u, v) => u - v),
+        E2 = [...new Set(E)].sort((u, v) => u - v);
+      if (S2.length && E2.length && E2[E2.length - 1] - S2[0] >= 8) {
+        for (let m = lo; m <= hi; m++) hw[m] = st[m] === 3 ? 2 : 1;
+        cand.push({ a: lo, b: hi, a0: a, b0: b, S: S2, E: E2, acc: A });
+      } else if (j - i >= 8) whyM.push('noend');
+      i = Math.max(j, hi + 1);
     }
-    // (the access streets of the runs kept: hwLevels may yet refuse some)
-    s._hwAcc = acc.filter((e) => hw[e.k]);
+    // (hwLevels levels the runs, cuts them back to pieces between these
+    // ends where it must, and keeps the short streets of the ends it uses)
+    s.hwCand = cand;
+    s._hwMaskWhy = whyM;
+    s._hwFresh = true;
+    s._hwAcc = null;
     return hw;
   },
   // (round 41) Lay the access streets of a realm's highways (_hwMask): the
-  // tiles from each deck's end to its town's street, on open ground
+  // tiles from each deck's end to its town's street, on open ground.
+  // Round 43: and give up the farm plot tiles under each deck's width (as
+  // _hwMask reads it: the deck's edges and centre at each point and halfway
+  // to the next), so no deck stands over a field's crops
   _hwAccessLay(k) {
     const w = this.world;
     const W = w.w;
     let laid = 0;
     for (const s of this.railNet || []) {
+      if (s.kingdom !== k.id || !s.hw || !s.hy) continue;
+      const P = s.pts,
+        n = P.length / 2;
+      for (let i = 0; i < n; i++) {
+        if (!s.hw[i] || !Number.isFinite(s.hy[i]) || s.htun?.[i]) continue;
+        const [x, z] = hwPoint(P, i);
+        const [ux, uz] = tanAt(P, i);
+        const at = [[x, z]];
+        if (i + 1 < n && s.hw[i + 1]) {
+          const [x2, z2] = hwPoint(P, i + 1);
+          if (Math.abs(x2 - x) < 3) at.push([(x + x2) / 2, (z + z2) / 2]);
+        }
+        for (const [cx, cz] of at)
+          for (const o of [0, HW_HALF, -HW_HALF]) {
+            const tx = Math.floor(cx + uz * o),
+              tz = Math.floor(cz - ux * o);
+            if (!w.inBounds(tx, tz)) continue;
+            const t = tz * W + tx;
+            if (this.use[t] !== USE.PLOT) continue;
+            this._removePlotTile(t);
+            if (w.flora[t] === FLORA.WHEAT) w.setFlora(tx, tz, FLORA.NONE);
+            if (w.type[t] === TILE.FARMLAND) w.setType(tx, tz, TILE.GRASS);
+          }
+      }
+    }
+    for (const s of this.railNet || []) {
       if (s.kingdom !== k.id || !s.hwAccess?.length) continue;
       for (const t of s.hwAccess) {
-        if (this.use[t] !== USE.FREE || !this._roadOK(t % W, (t / W) | 0)) continue;
+        const u = this.use[t];
+        if (u === USE.PLOT ? w.height[t] < SEA_LEVEL + 0.05 : u !== USE.FREE || !this._roadOK(t % W, (t / W) | 0)) continue;
         const x = t % W,
           z = (t / W) | 0;
         let v = null,
@@ -3349,7 +3573,10 @@ export const modern = {
           const d = u?.alive ? Math.hypot(u.cx - x, u.cz - z) : Infinity;
           if (d < bd) (bd = d), (v = u);
         }
-        if (v && this.layRoad(v, t)) n++;
+        if (v && this.layRoad(v, t)) {
+          n++;
+          (this._hwRoad || (this._hwRoad = new Set())).add(t);
+        }
       }
     }
     if (n) this.fieldVersion++;
