@@ -63,6 +63,8 @@ const WAIT = { stop: 3.2, drop: 4.5, pickup: 2.4, depot: 6, dump: 5, start: 0.5 
 // Elderley bus went off duty ("too small") and was picking up riders again
 // 10-20 s later, as its streets flickered in and out of holding a loop
 const WANT_KEEP = 75;
+// (round 43) seconds a town's answer to "does a bus loop fit" is kept (_townLoopable)
+const LOOP_KEEP = 30;
 // a town bus at town pace (the transit buses' 2.0 outran every car on the street)
 const BUS_DEF = Object.freeze({ ...KINDS.bus, capacity: 0, speed: 1.15 });
 // a bus stop is named for the building it stands by
@@ -116,8 +118,19 @@ export const town = {
   // (round 39) ...where three stops fit, spread apart and not all on one
   // street (_townStops): a small town's "loop" was two stops five tiles
   // apart on one street, drawn as a short line
+  // (round 43) The answer is kept LOOP_KEEP s while the town's streets and
+  // buildings number as they did: it was worked out again whenever the
+  // town's streets were (every 6 s), up to sixteen stop searches for a
+  // town with no room for a loop (0.75 ms a coarse tick at Year 600)
   _townLoopable(t) {
-    return this._townLoopComp(t) != null;
+    const now = this.game.time?.total ?? 0;
+    const key = (t.roadTiles?.length || 0) * 65536 + (t.buildings?.length || 0);
+    const L = t._loopOK;
+    if (L && L.key === key && now >= L.t && now - L.t < LOOP_KEEP) return L.ok;
+    const ok = this._townLoopComp(t) != null;
+    if (L) (L.t = now), (L.key = key), (L.ok = ok);
+    else t._loopOK = { t: now, key, ok };
+    return ok;
   },
   // (round 39) A loop for the town's bus: room for one, or the one its bus
   // runs still standing (its stops on paved streets): new streets and plots

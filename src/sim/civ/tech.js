@@ -304,23 +304,34 @@ export const tech = {
     const k = this.kingdoms[kid];
     if (!k?.techs) return 1;
     let m = key === 'work' || key === 'harvest' || key === 'build' ? 1 + Math.min(0.5, (k.mastery || 0) * 0.03) : 1;
-    for (const id of k.techs) {
-      const e = techById[id]?.effects;
-      if (e && typeof e[key] === 'number') m *= e[key];
-    }
+    m *= this._techFx(k, key, false);
     if (k.wonderFx?.[key]) m *= k.wonderFx[key];
     return m;
   },
   techAdd(kid, key) {
     const k = this.kingdoms[kid];
     if (!k?.techs) return 0;
-    let a = 0;
-    for (const id of k.techs) {
-      const e = techById[id]?.effects;
-      if (e && typeof e[key] === 'number') a += e[key];
-    }
+    let a = this._techFx(k, key, true);
     if (k.wonderFx?.[key + '+']) a += k.wonderFx[key + '+'];
     return a;
+  },
+  // (round 43) the product (or sum) of an effect over the arts a realm
+  // knows, kept until it learns another: towns asked it a dozen times a
+  // tick, each a walk over sixty arts by Year 600
+  _techFx(k, key, add) {
+    let C = k._techFxC;
+    if (!C || C.s !== k.techs || C.n !== k.techs.size) C = k._techFxC = { s: k.techs, n: k.techs.size, mul: new Map(), add: new Map() };
+    const M = add ? C.add : C.mul;
+    let v = M.get(key);
+    if (v === undefined) {
+      v = add ? 0 : 1;
+      for (const id of k.techs) {
+        const e = techById[id]?.effects;
+        if (e && typeof e[key] === 'number') v = add ? v + e[key] : v * e[key];
+      }
+      M.set(key, v);
+    }
+    return v;
   },
   // Best weapon/armour material the kingdom can forge.
   bestMaterial(kid) {

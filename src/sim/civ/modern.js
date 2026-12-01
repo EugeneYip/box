@@ -74,6 +74,8 @@ export const MODERN_FIRST = {
 const MODERN_TECHS = TECHS.filter((t) => t.era >= 4).map((t) => t.id);
 const FARM_WORKS = new Set(['pasture', 'silo', 'barn', 'granary']);
 const REACH = { musket: 2.6, rifle: 3.4, fatigues: 3.8, suit: 4.4 };
+// (round 43) game seconds the realms' counts of modern buildings are kept (_realmTypeCount)
+const RTC_EVERY = 2;
 
 // ------------------------------------------------------------ rail geometry
 // per kind: minimum curve radius, how straight the country run is kept
@@ -1464,12 +1466,15 @@ export const modern = {
     }
   },
   // buildings of each modern type a realm has (cached for a moment)
+  // (round 43: counted again at most every RTC_EVERY s, not on every
+  // building change: a Year 600 world counted its 3,000 buildings for each
+  // town's plan; the planners add what they build to the counts, so only a
+  // building lost meanwhile is still counted, for a second or two)
   _realmTypeCount(kid) {
     const t = this.game.time.total;
     const C = this._rtc || (this._rtc = { t: -1, v: -1, by: new Map() });
-    if (C.t !== t || C.v !== this.version) {
+    if (C.t > t || t - C.t >= RTC_EVERY) {
       C.t = t;
-      C.v = this.version;
       C.by.clear();
       for (const b of this.buildings) {
         if (!b.alive || !BUILDING_TYPES[b.type].modern) continue;

@@ -48,6 +48,8 @@ const VILLAGE_MAX_POP = 64; // legacy reference size (a town)
 const PLAN_MS = 3;
 // (round 43) a rail survey's slice of a tick (_realmJobs)
 const RAIL_MS = 3;
+// (round 43) game seconds a town waits after a field search found no room (_plan)
+const PLOT_RETRY = 15;
 // (round 37) milliseconds of a territory refresh on any one tick
 const TERR_SLICE_MS = 2.5;
 const TERR_DX = [1, -1, 0, 0, 1, 1, -1, -1];
@@ -366,6 +368,7 @@ export class Civilization {
       _planAcc: this.rng.next() * 3,
       _jobAcc: this.rng.next() * 2.5,
       _loyAcc: this.rng.next() * 5,
+      _plotFailT: -1e9, // (round 43: the last field search that found no room, _plan)
     };
     this.villages.push(v);
     k.villages.push(v.id);
@@ -2040,7 +2043,17 @@ export class Civilization {
       // 2 fields (no cost); an Industrial town sows outer plots for the inner
       // ones it will give up (modern.js) before it gives them up
       const targetFields = 8 + pop * 1.1 + ((this.kingdoms[v.kingdom]?.era || 0) >= 4 ? v.innerFields || 0 : 0);
-      for (let r = Math.round(this._planMul || 1); r > 0; r--) if (v.fieldCount < targetFields && v.plots.filter((p) => p.tiles.some((i) => this.world.type[i] !== TILE.FARMLAND)).length < 2) this._planPlot(v);
+      // (round 43) a search that found no room for a field (90 tries) is
+      // not made again for PLOT_RETRY s: a hemmed-in Modern town searched
+      // on every plan, up to three times a plan
+      if (!(now - v._plotFailT < PLOT_RETRY))
+        for (let r = Math.round(this._planMul || 1); r > 0; r--) {
+          if (!(v.fieldCount < targetFields && v.plots.filter((p) => p.tiles.some((i) => this.world.type[i] !== TILE.FARMLAND)).length < 2)) break;
+          if (!this._planPlot(v)) {
+            v._plotFailT = now;
+            break;
+          }
+        }
       // 3 civic buildings by size
       if (room() && pop >= 10 && count('granary') === 0) build('granary');
       if (room() && pop >= 12 && count('well') < 1 + Math.floor(pop / 35)) build('well', () => this.placeAlongRoad(v, 'well', this._bias(v, 'well')));
