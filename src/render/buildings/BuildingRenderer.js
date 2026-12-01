@@ -2286,6 +2286,17 @@ export class BuildingRenderer {
       this.uniforms.uSnow.value += (Math.max(0, target) - this.uniforms.uSnow.value) * Math.min(1, dt * 0.5);
     }
     this.decalMat.opacity = this.uniforms.uLamp.value * 0.42;
+    // (round 43) power lines darken with the land: their flat grey, unlit and
+    // brightened by the night's exposure, ran across the dark land as white
+    // laser beams
+    {
+      const wm = this.infra?.wireMat;
+      if (wm) {
+        const k = 0.22 + 0.78 * THREE.MathUtils.smoothstep(day, 0.05, 0.6);
+        wm.color.setHex(0x4a4e54).multiplyScalar(k);
+        wm.opacity = 0.35 + 0.2 * k;
+      }
+    }
     this.decals.visible = this._props !== false && this.decalMat.opacity > 0.01;
     const now = g.time.realTime;
     // a jump in time (a fast-forward, the first frame, a new world): what
