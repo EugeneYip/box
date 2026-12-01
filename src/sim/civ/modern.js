@@ -119,6 +119,9 @@ const HW_RAMP_DIP = 0.06;
 // end stands where the ground falls more than HW_END_CROSS across its deck
 // (round 39 cut such an end back off its street, at most 1.5 tiles)
 const HW_END_CROSS = 0.16;
+// (round 43) nor where the ground 0.8 tiles past its end stands more than
+// this over or under the ground at the end
+const HW_PAST = 0.45;
 const HW_OPEN = 2;
 const HW_RUN_MIN = 4;
 // (round 41) the longest street (tiles) laid on from a highway's end to its
@@ -767,7 +770,13 @@ function hwLevels(w, seg) {
     // InfraRenderer) is not built either.
     const k0 = 0,
       k1 = m - 1;
-    const endBad = (k) => !land[k] || g[k] - glo[a + k] > HW_END_CROSS;
+    // (round 43: nor where the ground just past the end rises or falls
+    // steeply, a street climbing a cliff, the deck's end against its foot)
+    const past = (k) => {
+      const q = k === k0 ? a - 2 : b + 2;
+      return q >= 0 && q < n && Math.abs(gc[q] - gc[a + k]) > HW_PAST;
+    };
+    const endBad = (k) => !land[k] || g[k] - glo[a + k] > HW_END_CROSS || past(k);
     let runLen = 0;
     for (let k = k0 + 1; k <= k1; k++) runLen += Math.min(dk[k], 3);
     if (k1 - k0 < 6 || runLen < minLen) return no('short', 'a');
@@ -2169,6 +2178,37 @@ export const modern = {
         const raised = s.ys && s.ys[i >> 1] - Math.max(w.height[t], SEA_LEVEL) > 0.3;
         this.railMask[t] |= raised ? 8 : 1;
       }
+    // (round 43) the strip a highway would take beside each line, outside
+    // the towns' cores (hwStrip): no new building or field takes it, so
+    // that when the realm widens its roads (Atomic era) the highway finds
+    // its way clear (round 42: farm works, pastures and civic works built
+    // beside the lines over two centuries cut every run into stubs)
+    if (!this.hwStrip || this.hwStrip.length !== N) this.hwStrip = new Uint8Array(N);
+    this.hwStrip.fill(0);
+    const core = new Uint8Array(N);
+    for (const v of this.villages) {
+      if (!v?.alive) continue;
+      const r = (v.radius || 6) * 0.85;
+      for (let z = Math.max(0, Math.floor(v.cz - r)); z <= Math.min(w.h - 1, Math.ceil(v.cz + r)); z++)
+        for (let x = Math.max(0, Math.floor(v.cx - r)); x <= Math.min(w.w - 1, Math.ceil(v.cx + r)); x++) if ((x + 0.5 - v.cx) ** 2 + (z + 0.5 - v.cz) ** 2 < r * r) core[z * w.w + x] = 1;
+    }
+    for (const s of out) {
+      if ((this.kingdoms[s.kingdom]?.era || 0) < 4) continue;
+      const P = s.pts,
+        n = P.length / 2;
+      for (let i = 0; i < n; i++) {
+        if (s.tun?.[i]) continue;
+        const [hx, hz] = hwPoint(P, i);
+        const [ux, uz] = tanAt(P, i);
+        for (const o of [-HW_HALF, 0, HW_HALF]) {
+          const tx = Math.floor(hx + uz * o),
+            tz = Math.floor(hz - ux * o);
+          if (!w.inBounds(tx, tz)) continue;
+          const t = tz * w.w + tx;
+          if (!core[t]) this.hwStrip[t] = 1;
+        }
+      }
+    }
     // and the highway's whole width beside them (4): no building stands on
     // its strip (planner._tileFree reads the mask)
     for (const s of out) {
@@ -3237,6 +3277,17 @@ export const modern = {
         for (const v of towns) if (Math.abs(v.cx - x) < v.radius && Math.hypot(v.cx - x, v.cz - z) < v.radius * 0.85) st[i] = 2;
       }
     }
+    // (round 43) nor on the inside of a bend tighter than its offset: the
+    // road's centre line there runs back on itself (each step much shorter
+    // than the track's, or reversed), and its deck folded over into a
+    // knot of dark slivers beside a station's loop
+    for (let i = 0; i + 1 < n; i++) {
+      const tx = P[i * 2 + 2] - P[i * 2],
+        tz = P[i * 2 + 3] - P[i * 2 + 1];
+      const L2 = tx * tx + tz * tz;
+      if (L2 < 1e-8 || L2 > 9) continue;
+      if ((C[i + 1][0] - C[i][0]) * tx + (C[i + 1][1] - C[i][1]) * tz < 0.55 * L2) for (let m = Math.max(0, i - 3); m <= Math.min(n - 1, i + 4); m++) st[m] = 0;
+    }
     // (round 29) the highway never runs along over another track: where a
     // branch turned off to the left, its road (on the right of its track)
     // ran across its trunk's rails at a shallow angle into a jagged knot of
@@ -3402,10 +3453,13 @@ export const modern = {
     // the town's: that street is laid with the highway (its tiles, from
     // the deck's end on), so the deck ends on a street running on into the
     // town (_hwAccessLay). Null, or the tiles.
-    // (round 43: over a farm's plot too, which gives up the tiles, layRoad;
-    // round 41's short streets stopped at the fields round every town)
+    // (round 43: over a farm's plot too, which gives up the tiles, layRoad,
+    // and from a deck's end just past the paving's edge: only the street it
+    // reaches must be the paved town's; round 41's short streets stopped at
+    // the fields round every town, and a run out of a town whose last
+    // houses stood beside its line found no end at all)
     const free = (t) => this.use[t] === USE.FREE || this.use[t] === USE.PLOT;
-    const open = (t, tx, tz) => !other.has(t) && !(this.railMask?.[t] & 11) && !this.keepClear?.[t] && !this.airZone?.[t] && (this.use[t] === USE.PLOT ? w.height[t] >= SEA_LEVEL + 0.05 : this._roadOK(tx, tz)) && inPaving(tx, tz);
+    const open = (t, tx, tz) => !other.has(t) && !(this.railMask?.[t] & 11) && !this.keepClear?.[t] && !this.airZone?.[t] && (this.use[t] === USE.PLOT ? w.height[t] >= SEA_LEVEL + 0.05 : this._roadOK(tx, tz));
     const access = (i) => {
       const tx = Math.floor(C[i][0]),
         tz = Math.floor(C[i][1]);
