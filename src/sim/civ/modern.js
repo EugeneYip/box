@@ -434,6 +434,67 @@ function gradeLevelsW(ex, fill, ...a) {
   const r2 = gradeLevels(...a, false);
   return r2.ex <= ex && r2.fill <= fill ? r2 : r.ex + r.fill <= r2.ex + r2.fill ? r : r2;
 }
+// (round 43) The bores [i, j) of a line's level y whose mouths (as
+// InfraRenderer._portals finds them: where the bed comes up to the ground
+// out of the bore) open onto a viaduct, the point outside standing higher
+// than a bank over the ground (a guideway: than a bank over its usual
+// height) or over the water, or that stand under less than an arch's
+// height of ground (MOUTH_K bores' cover) half a tile in. Round 42 drew
+// their headwalls as blades in a gully with no hill over them, a portal
+// perched between two viaducts, a viaduct's deck through a headwall.
+function badBores(g, y, tun, land, ds, mag) {
+  const out = [];
+  if (!tun) return out;
+  const n = y.length;
+  const hi = mag ? MAG_CLEAR + EMB_MAX : EMB_MAX;
+  for (let i = 0; i < n; ) {
+    if (!tun[i]) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < n && tun[j]) j++;
+    let bad = false;
+    for (const [edge, st] of [
+      [i, -1],
+      [j - 1, 1],
+    ]) {
+      let m = edge;
+      while (m + st >= 0 && m + st < n && !tun[m + st] && g[m + st] - y[m + st] > 0.01 && Math.abs(m + st - edge) < 6) m += st;
+      const o = m + st;
+      if (o < 0 || o >= n) continue;
+      if (!land[o] || y[o] - g[o] > hi) bad = true;
+      let k = m,
+        d = 0;
+      while (d < 0.5) {
+        const q = k - st;
+        if (q < 0 || q >= n) break;
+        d += Math.min(st > 0 ? ds[k] : ds[q], 3);
+        k = q;
+      }
+      if (g[k] - y[k] < TUN_COVER * MOUTH_K) bad = true;
+    }
+    if (bad) out.push([i, j]);
+    i = j;
+  }
+  return out;
+}
+// (round 43) gradeLevelsW for a line, and where its level leaves a bad
+// bore (badBores) the level with those bores filled (the line riding over
+// the rise on its bank or viaduct) when that keeps the grade and the pier
+// cap a route is held to and leaves fewer bad bores; else the first
+function mouthFix(kind, g, f, lo, land, ds, G, clr, y0, y1) {
+  const ex = GRADE_SLACK[kind],
+    cap = FILL_MAX[kind];
+  const mag = kind === 'maglev';
+  const r = gradeLevelsW(ex, cap, g, g, f, lo, land, ds, G, clr, TUN_COVER, y0, y1);
+  const bad = badBores(g, r.y, r.tun, land, ds, mag);
+  if (!bad.length || r.ex > ex) return r;
+  const lo2 = Float32Array.from(lo);
+  for (const [i, j] of bad) for (let m = Math.max(0, i - 4); m < Math.min(lo.length, j + 4); m++) if (land[m]) lo2[m] = Math.max(lo2[m], g[m] + clr);
+  const r2 = gradeLevelsW(ex, cap, g, g, f, lo2, land, ds, G, clr, TUN_COVER, y0, y1);
+  return r2.ex <= ex && r2.fill <= cap && badBores(g, r2.y, r2.tun, land, ds, mag).length < bad.length ? r2 : r;
+}
 // seg.ys: the level of each point (rail: the top of the bed; maglev: the
 // deck) under the grade cap (gradeLevels); a branch leaves its trunk at the
 // trunk's level. seg.tun: 1 where it runs in a tunnel (or null); seg.gradeX:
@@ -481,7 +542,7 @@ function trackLevels(w, seg, up) {
     const sub = (a) => a.subarray(k);
     const ds2 = Float32Array.from(sub(ds));
     ds2[0] = 0;
-    r = gradeLevelsW(GRADE_SLACK[seg.kind], FILL_MAX[seg.kind], sub(g), sub(g), sub(f), sub(lo), sub(land), ds2, G, mag ? MAG_MIN : 0.02, TUN_COVER, sh.y[k], f[n - 1]);
+    r = mouthFix(seg.kind, sub(g), sub(f), sub(lo), sub(land), ds2, G, mag ? MAG_MIN : 0.02, sh.y[k], f[n - 1]);
     // (where its own level cannot start from the other's, a bridge's deck
     // or a bank lifting it there, it keeps its own level all along: it
     // stepped up from one to the other between two points)
@@ -504,7 +565,7 @@ function trackLevels(w, seg, up) {
     seg.fillMax = r.fill;
     return;
   }
-  r = gradeLevelsW(GRADE_SLACK[seg.kind], FILL_MAX[seg.kind], g, g, f, lo, land, ds, G, mag ? MAG_MIN : 0.02, TUN_COVER, y0, f[n - 1]);
+  r = mouthFix(seg.kind, g, f, lo, land, ds, G, mag ? MAG_MIN : 0.02, y0, f[n - 1]);
   seg.ys = r.y;
   seg.tun = r.tun;
   seg.gradeX = r.ex;

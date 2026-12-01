@@ -145,11 +145,11 @@ class Emit {
     nx /= l;
     ny /= l;
     nz /= l;
-    if (ny < -0.2) {
-      nx = -nx;
-      ny = -ny;
-      nz = -nz;
-    }
+    // (round 43: never turned against the winding: the material is double
+    // sided, so three.js turns each face's normal to the viewer by its
+    // winding, and round 42's normals flipped up when they faced down were
+    // turned away from a viewer above, those faces drawn black: the dark
+    // wedge under a line's end, the dark flaps of banks)
     this._c.setHex(hex);
     const { r, g, b: bb } = this._c;
     for (const p of [a, b, c, a, c, d]) {
@@ -427,7 +427,10 @@ export class InfraRenderer {
         Y.map((o) => (elevated ? o.deck : o.y)),
         Y.map((o) => o.g),
         tun,
-        (elevated ? GUIDE_W : BAL_B * 2) * 0.5 + 0.08,
+        // (round 43: a guideway's bore the rail's size, one arch its train
+        // fits through; round 42's narrow opening under a slab let the
+        // train poke out under the wall)
+        BAL_B + 0.08,
         TUN_COVER,
         hide,
         elevated ? 'maglev' : 'rail',
@@ -618,7 +621,13 @@ export class InfraRenderer {
         // rock: the sim keeps mouths back from the water, MOUTH_WET, so
         // this is rare)
         if (g[m] < SEA_LEVEL + 0.02) continue;
-        this._mouth(E, S[m], y[m], step, half, cover, kind);
+        // (round 43) opening onto a viaduct or a raised guideway: the step
+        // outside stands higher than a bank over the ground (or over the
+        // water); its headwall has no wing walls (modern.js keeps these
+        // rare: such a bore is filled where the grade allows)
+        const o = m + step;
+        const open = g[o] < SEA_LEVEL + 0.02 || y[o] - g[o] > (kind === 'maglev' ? MAG_Y + VIADUCT : VIADUCT);
+        this._mouth(E, S[m], y[m], step, half, cover, kind, open);
       }
       i = j;
     }
@@ -628,9 +637,9 @@ export class InfraRenderer {
   // the stretch's part (round 37: the mouths of all the parts drawn are
   // emitted together, _mouths, so two lines going under side by side share
   // one headwall)
-  _mouth(E, Sm, y, out, half, cover, kind) {
+  _mouth(E, Sm, y, out, half, cover, kind, open = false) {
     const [x, z, tx0, tz0] = Sm;
-    (this._partPortals || []).push({ x, z, y, tx: tx0 * out, tz: tz0 * out, kind, half, cover });
+    (this._partPortals || []).push({ x, z, y, tx: tx0 * out, tz: tz0 * out, kind, half, cover, open });
   }
   // Every tunnel mouth of the parts drawn, as one mesh. Mouths that face the
   // same way side by side (within MOUTH_LAT across and MOUTH_ALONG along:
@@ -655,6 +664,14 @@ export class InfraRenderer {
         if (Math.abs(dx) > 3 || Math.abs(dz) > 3 || Math.abs(B.y - A.y) > MOUTH_DY) continue;
         if (A.tx * B.tx + A.tz * B.tz < MOUTH_DOT) continue;
         if (Math.abs(dx * A.tx + dz * A.tz) > MOUTH_ALONG || Math.abs(dx * -A.tz + dz * A.tx) > MOUTH_LAT) continue;
+        // (round 43) only under one hillside: the ground just behind the
+        // face between the two stands over the lower line (round 42 joined
+        // two mouths across a gully, and a third line's viaduct ran through
+        // the wall between them, its deck out on the grass behind)
+        let low = false;
+        const yl = Math.min(A.y, B.y) + 0.12;
+        for (let t = 0.2; t < 0.9 && !low; t += 0.2) if (this._h(A.x + dx * t - A.tx * 0.12, A.z + dz * t - A.tz * 0.12) < yl) low = true;
+        if (low) continue;
         par[find(j)] = find(i);
       }
     const G = new Map();
@@ -669,11 +686,20 @@ export class InfraRenderer {
     return E.P.length ? E.pack() : null;
   }
   // One headwall for the mouths M (each {x, z, y, tx, tz, kind, half,
-  // cover}). Round 35: a stone headwall across the line with a coping along
-  // its top, a dark arched opening framed by a lighter ring of voussoirs,
-  // and two wing walls splayed out from its ends, their tops falling to the
-  // ground, holding back the hillside either side of the approach (round 33
-  // drew a cream box with a square dark panel).
+  // cover, open}). Round 35: a stone headwall across the line with a coping
+  // along its top, a dark arched opening framed by a lighter ring of
+  // voussoirs, and two wing walls splayed out from its ends, their tops
+  // falling to the ground, holding back the hillside either side of the
+  // approach (round 33 drew a cream box with a square dark panel).
+  // Round 43: the wall's top follows the hillside across its width (at
+  // least a band of stone over each arch, at most a little over the ground
+  // behind it), so it never stands as a slab over the slope: round 42's top
+  // ran level at the highest ground across it, up to nearly a storey over
+  // the arch, a billboard against a cliff and a blade in a gully; its footing
+  // reaches the ground at the face; and a wing wall stands only where the
+  // ground beside the approach stands over the line (one over a drop, out of
+  // a mouth onto a viaduct, hung in the air). Mouths `open` onto a viaduct
+  // or a raised guideway have no wing walls.
   _mouthGroup(E, M) {
     let ox = 0,
       oz = 0;
@@ -693,7 +719,7 @@ export class InfraRenderer {
       const u = (m.x - c.x) * px + (m.z - c.z) * pz;
       amax = Math.max(amax, (m.x - c.x) * ox + (m.z - c.z) * oz);
       // (two stretches on one track: one opening)
-      if (seen.some((v) => Math.abs(v - u) < 0.1)) continue;
+      if (seen.some((v) => Math.abs(v - u) < 0.2)) continue;
       seen.push(u);
       // the opening: straight sides up to the springing, then a half ellipse
       const hw = m.half * 0.86;
@@ -701,49 +727,81 @@ export class InfraRenderer {
     }
     O.sort((a, b) => a.u - b.u);
     const kind = M.some((m) => m.kind === 'hw') ? 'hw' : 'rail';
+    const open = M.every((m) => m.open);
     const fx = c.x + ox * (amax + 0.02),
       fz = c.z + oz * (amax + 0.02);
-    this.headwalls?.push({ x: fx, z: fz, tx: ox, tz: oz, n: O.length });
     const TH = 0.12; // the headwall's thickness
     const R = 0.055; // (the ring of voussoirs)
     const uL = O[0].u - O[0].hw,
       uR = O[O.length - 1].u + O[O.length - 1].hw;
-    let y0 = Infinity,
-      top = -Infinity;
-    for (const o of O) {
-      y0 = Math.min(y0, o.y);
-      top = Math.max(top, o.y + Math.max(o.hs + o.ar + 0.1, o.cover + 0.08));
-    }
-    const base = y0 - 0.18; // (its footing, in the ground)
-    // (round 37) the wall stands a little over the slope across its whole
-    // width: on a side slope the hill rose over its top on the high side
-    // and only the dark opening showed, a board over the end of the track
-    let gmax = -Infinity;
-    for (let t = 0; t <= 4; t++) {
-      const u = uL - 0.16 + ((uR - uL + 0.32) * t) / 4;
-      for (const d of [-0.12, 0.06]) gmax = Math.max(gmax, this._h(fx + px * u + ox * d, fz + pz * u + oz * d));
-    }
-    top = Math.min(y0 + 0.95, Math.max(top, gmax + 0.07));
-    // the wing walls' thickness and where they stand across (clear of the
-    // rings round the openings); the headwall runs out to their outer faces
-    const WT = Math.min(0.3, Math.max(0.18, (top - base) / 3));
+    let y0 = Infinity;
+    for (const o of O) y0 = Math.min(y0, o.y);
+    // the band of stone each arch needs over its ring (u from a to b, top t)
+    const frame = O.map((o) => ({ a: o.u - o.hw - R - 0.05, b: o.u + o.hw + R + 0.05, t: o.y + o.hs + o.ar + R + 0.07 }));
+    let fmax = -Infinity;
+    for (const f of frame) fmax = Math.max(fmax, f.t);
+    const WT = Math.min(0.3, Math.max(0.18, (fmax - y0 + 0.18) / 3));
     const uWl = Math.min(uL - 0.16 + WT * 0.5, uL - R - 0.02 - WT * 0.5),
       uWr = Math.max(uR + 0.16 - WT * 0.5, uR + R + 0.02 + WT * 0.5);
     const hA = uWl - WT * 0.5,
       hB = uWr + WT * 0.5;
-    E.bar(fx + px * hA, fz + pz * hA, fx + px * hB, fz + pz * hB, top, top, TH, top - base, COL.portal);
-    E.bar(fx + px * (hA - 0.025), fz + pz * (hA - 0.025), fx + px * (hB + 0.025), fz + pz * (hB + 0.025), top + 0.025, top + 0.025, TH + 0.04, 0.03, COL.coping);
-    const K = 8;
+    // the top across the face: the ground just behind it (a little over
+    // it), at least each arch's band (falling off at 1:1 past its edges)
+    // and a low course of stone over the line, at most a little over the
+    // highest band; the footing: under the ground at the face
+    const K = Math.max(4, Math.ceil((hB - hA) / 0.12));
+    const U = [],
+      T = [];
+    let gmin = Infinity;
+    const at = (u, d) => this._h(fx + px * u + ox * d, fz + pz * u + oz * d);
+    for (let k = 0; k <= K; k++) {
+      const u = hA + ((hB - hA) * k) / K;
+      const g = Math.max(at(u, -0.16), at(u, -TH / 2));
+      gmin = Math.min(gmin, at(u, TH / 2 + 0.03), at(u, -TH / 2));
+      let need = y0 + 0.12;
+      for (const f of frame) need = Math.max(need, f.t - Math.max(0, f.a - u, u - f.b));
+      U.push(u);
+      T.push(Math.max(need, Math.min(g + 0.05, fmax + 0.12)));
+    }
+    const base = Math.min(y0 - 0.18, gmin - 0.1);
+    this.headwalls?.push({ x: fx, z: fz, tx: ox, tz: oz, n: O.length, top: +(Math.max(...T) - y0).toFixed(2), over: +Math.max(...T.map((t, k) => t - Math.max(at(U[k], -0.16), at(U[k], -TH / 2)))).toFixed(2), open });
+    // the wall: front and back faces, its top and its two ends; the coping
+    // along its top, a little wider
+    const Pt = (u, y, d) => [fx + px * u + ox * d, y, fz + pz * u + oz * d];
+    const F = TH / 2;
+    for (let k = 0; k < K; k++) {
+      const u0 = U[k],
+        u1 = U[k + 1],
+        t0 = T[k],
+        t1 = T[k + 1];
+      E.quad(Pt(u0, base, F), Pt(u1, base, F), Pt(u1, t1, F), Pt(u0, t0, F), COL.portal);
+      E.quad(Pt(u1, base, -F), Pt(u0, base, -F), Pt(u0, t0, -F), Pt(u1, t1, -F), COL.portal);
+      const c0 = t0 + 0.03,
+        c1 = t1 + 0.03;
+      const G = F + 0.02;
+      E.quad(Pt(u0, c0, -G), Pt(u1, c1, -G), Pt(u1, c1, G), Pt(u0, c0, G), COL.coping);
+      E.quad(Pt(u0, t0, G), Pt(u1, t1, G), Pt(u1, c1, G), Pt(u0, c0, G), COL.coping);
+      E.quad(Pt(u1, t1, -G), Pt(u0, t0, -G), Pt(u0, c0, -G), Pt(u1, c1, -G), COL.coping);
+    }
+    for (const [u, t, s] of [
+      [U[0], T[0], -1],
+      [U[K], T[K], 1],
+    ]) {
+      E.quad(Pt(u, base, -F), Pt(u, base, F), Pt(u, t, F), Pt(u, t, -F), COL.portal);
+      const ue = u + s * 0.025;
+      E.quad(Pt(ue, t, -F - 0.02), Pt(ue, t, F + 0.02), Pt(ue, t + 0.03, F + 0.02), Pt(ue, t + 0.03, -F - 0.02), COL.coping);
+    }
+    const KA = 8;
     for (const o of O) {
       const { hw, hs, ar } = o;
       // a point on the face, u across and v up from the line's level, d out
       const F = (u, v, d) => [fx + px * (o.u + u) + ox * (TH / 2 + d), o.y + v, fz + pz * (o.u + u) + oz * (TH / 2 + d)];
       const curve = (r, k) => {
-        const t = (Math.PI * k) / K;
+        const t = (Math.PI * k) / KA;
         return [(hw + r) * Math.cos(t), hs + (ar + r) * Math.sin(t)];
       };
       // the ring of voussoirs round the arch and down its sides
-      for (let k = 0; k < K; k++) {
+      for (let k = 0; k < KA; k++) {
         const [u0, v0] = curve(0, k),
           [u1, v1] = curve(0, k + 1),
           [U0, V0] = curve(R, k),
@@ -753,7 +811,7 @@ export class InfraRenderer {
       for (const sd of [1, -1]) E.quad(F(sd * hw, -0.02, 0.004), F(sd * (hw + R), -0.02, 0.004), F(sd * (hw + R), hs, 0.004), F(sd * hw, hs, 0.004), COL.ring);
       // the dark opening: the sides, then a fan under the arch
       E.quad(F(-hw, -0.03, 0.008), F(hw, -0.03, 0.008), F(hw, hs, 0.008), F(-hw, hs, 0.008), COL.mouth);
-      for (let k = 0; k < K; k++) {
+      for (let k = 0; k < KA; k++) {
         const [u0, v0] = curve(0, k),
           [u1, v1] = curve(0, k + 1);
         E.quad(F(0, hs, 0.008), F(u0, v0, 0.008), F(u1, v1, 0.008), F(u1, v1, 0.008), COL.mouth);
@@ -763,34 +821,35 @@ export class InfraRenderer {
     // ground at their far ends (buried below it). Round 37: solid stone, a
     // third of the headwall's height thick, with a flat stone top and an
     // end face (round 35's were 0.06 thick and read as fanned planks from
-    // above)
+    // above). Round 43: each runs out only as far as the ground beside the
+    // approach stands over the line (it holds that back), and none out of
+    // a mouth onto a viaduct
+    if (open) return;
     const WL = kind === 'hw' ? 0.75 : 0.55,
       SP = kind === 'hw' ? 0.38 : 0.28;
-    for (const [sd, uw] of [
-      [-1, uWl],
-      [1, uWr],
+    for (const [sd, uw, te] of [
+      [-1, uWl, T[0]],
+      [1, uWr, T[K]],
     ]) {
       const ax = fx + px * uw,
         az = fz + pz * uw;
       const dx = px * sd * SP + ox * WL,
         dz = pz * sd * SP + oz * WL;
-      const ya = top - 0.01;
-      // (round 37) the wall runs out only as far as it holds anything back:
-      // where the ground falls away below the line it ends (on a cliff it
-      // hung far down in the air); a wall the hillside would bury over
-      // most of its length is left out (its coping stuck out of the slope
-      // like a plank)
-      let f = 1;
-      for (const t of [1, 0.75, 0.5]) {
-        f = t;
-        if (this._h(ax + dx * t, az + dz * t) >= y0 - 0.1) break;
-      }
+      const ya = te - 0.01;
+      let f = 0;
+      for (const t of [1, 0.75, 0.5, 0.3])
+        if (this._h(ax + dx * t, az + dz * t) >= y0 + 0.03) {
+          f = t;
+          break;
+        }
+      if (!f) continue;
       const bx = ax + dx * f,
         bz = az + dz * f;
       const gb = this._h(bx, bz);
       // (round 39: never out over the water)
       if (gb < SEA_LEVEL + 0.02) continue;
-      const yb = Math.min(top - 0.05, Math.max(gb, y0) + 0.06);
+      const yb = Math.min(ya - 0.04, Math.max(gb, y0) + 0.06);
+      if (ya - yb < 0.02 && ya - Math.max(gb, y0) < 0.08) continue;
       let buried = 0;
       for (const t of [0.35, 0.65, 1]) if (this._h(ax + dx * f * t, az + dz * f * t) > ya + (yb - ya) * t - 0.03) buried++;
       if (buried >= 2) continue;
@@ -908,25 +967,33 @@ export class InfraRenderer {
       const y = (seg._deck ? seg._deck[atStart ? 0 : 1] : g + MAG_Y) + (seg.lift ? seg.lift[i] : 0);
       const cx = x - tx * 0.8,
         cz = z - tz * 0.8;
-      for (const s of [1, -1]) {
+      // (round 43) at a town's station (it has its own platforms), or where
+      // the ground stands over the platform's level along it (an end at the
+      // foot of a cliff), only the end beam and its piers: round 42 drew a
+      // raised platform and canopy at every guideway's end, a fan of white
+      // boards where several lines met at one station or cut into a cliff
+      let room = !info?.station;
+      for (const e of [-1.6, -0.8, 0]) if (this._h(x + tx * e, z + tz * e) > y - 0.05) room = false;
+      for (const s of room ? [1, -1] : []) {
         const ox = px * s * (GUIDE_W * 0.5 + 0.16),
           oz = pz * s * (GUIDE_W * 0.5 + 0.16);
         E.bar(cx - tx * 0.8 + ox, cz - tz * 0.8 + oz, cx + tx * 0.8 + ox, cz + tz * 0.8 + oz, y + 0.02, y + 0.02, 0.26, 0.05, COL.guide);
         E.bar(cx - tx * 0.8 + ox * 1.5, cz - tz * 0.8 + oz * 1.5, cx + tx * 0.8 + ox * 1.5, cz + tz * 0.8 + oz * 1.5, y + 0.3, y + 0.3, 0.2, 0.02, COL.guide2);
         for (const e of [-0.7, 0.7]) E.post(cx + tx * e + ox * 1.6, cz + tz * e + oz * 1.6, y + 0.02, y + 0.3, 0.025, COL.guide2);
       }
-      for (const e of [-0.6, 0.6]) E.post(cx + tx * e, cz + tz * e, Math.min(g, SEA_LEVEL - 0.3), y - GUIDE_H, PILLAR_W * 1.3, COL.guide2);
+      if (room) for (const e of [-0.6, 0.6]) E.post(cx + tx * e, cz + tz * e, Math.min(g, SEA_LEVEL - 0.3), y - GUIDE_H, PILLAR_W * 1.3, COL.guide2);
+      // (the end beam across the guideway's end)
+      E.bar(x - px * GUIDE_W * 0.7, z - pz * GUIDE_W * 0.7, x + px * GUIDE_W * 0.7, z + pz * GUIDE_W * 0.7, y + 0.04, y + 0.04, 0.04, 0.04 + GUIDE_H, COL.guide2);
       return;
     }
     const y = seg.ys ? seg.ys[i] : g + 0.02;
-    // (round 37) a line ending on a low bank: the bank's end face, down to
-    // the ground (it stood open, a hollow trough seen end on)
+    // (round 37) a line ending on a low bank: the bank's end closed down to
+    // the ground (it stood open, a hollow trough seen end on). Round 43: by
+    // a stone end wall with a pale coping, as a bridge's abutment (round
+    // 42's sloping end face, its normal turned from the viewer, read as a
+    // black wedge under the buffer stop)
     const hb = y - Math.max(this._h(x, z), SEA_LEVEL);
-    if (hb > 0.02 && !(seg.tun && seg.tun[i])) {
-      // (round 39: down to each side's own toe, as the banks along the line)
-      const K = this._banks(x, z, tx, tz, y);
-      E.quad([x + K.nx * BAL_T, y, z + K.nz * BAL_T], [x - K.nx * BAL_T, y, z - K.nz * BAL_T], [x - K.nx * K.oR, K.yR, z - K.nz * K.oR], [x + K.nx * K.oL, K.yL, z + K.nz * K.oL], COL.ballast2);
-    }
+    if (hb > 0.02 && !(seg.tun && seg.tun[i])) this._abutment(E, [x, z, tx, tz], y, this._banks(x, z, tx, tz, y), 1);
     // (round 39) the short platform stands on whichever side of the track
     // has the ground for it at the bed's level, off the streets and plots
     // (civ._railPlatSide); with neither, none (round 38: it jutted over a
