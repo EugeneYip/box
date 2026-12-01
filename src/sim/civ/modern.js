@@ -2178,6 +2178,34 @@ export const modern = {
         const raised = s.ys && s.ys[i >> 1] - Math.max(w.height[t], SEA_LEVEL) > 0.3;
         this.railMask[t] |= raised ? 8 : 1;
       }
+    // (round 43) the tiles a raised deck's width overhangs either side of
+    // its track (a bridge's girders, a viaduct over a town's core, a
+    // guideway): no new building stands there (planner._tileFree reads
+    // deckMask; round 42 put a row of houses beside a viaduct, the deck
+    // through their roofs)
+    if (!this.deckMask || this.deckMask.length !== N) this.deckMask = new Uint8Array(N);
+    this.deckMask.fill(0);
+    for (const s of out) {
+      if (!s.ys) continue;
+      const P = s.pts,
+        n = P.length / 2;
+      for (let i = 0; i < n; i++) {
+        if (s.tun?.[i]) continue;
+        const x = P[i * 2],
+          z = P[i * 2 + 1];
+        const tx0 = Math.floor(x),
+          tz0 = Math.floor(z);
+        if (!w.inBounds(tx0, tz0)) continue;
+        if (s.kind === 'rail' && s.ys[i] - Math.max(w.height[tz0 * w.w + tx0], SEA_LEVEL) <= 0.3) continue;
+        const [ux, uz] = tanAt(P, i);
+        const half = s.kind === 'rail' ? 0.27 : 0.15;
+        for (const o of [-half, half]) {
+          const ax = Math.floor(x + uz * o),
+            az = Math.floor(z - ux * o);
+          if (w.inBounds(ax, az)) this.deckMask[az * w.w + ax] = 1;
+        }
+      }
+    }
     // (round 43) the strip a highway would take beside each line, outside
     // the towns' cores (hwStrip): no new building or field takes it, so
     // that when the realm widens its roads (Atomic era) the highway finds

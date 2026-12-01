@@ -47,9 +47,9 @@ export const planner = {
     if (t === TILE.ROAD) return false;
     // never on a railway, a guideway's footing or a highway's strip (modern.js railMask)
     if (this.railMask?.[i]) return false;
-    // (round 43) nor on the strip a highway would take beside a line
-    // (modern.js hwStrip)
-    if (this.hwStrip?.[i]) return false;
+    // (round 43) nor under the edge of a raised deck, nor on the strip a
+    // highway would take beside a line (modern.js deckMask, hwStrip)
+    if (this.deckMask?.[i] || this.hwStrip?.[i]) return false;
     // nor in an airport's clear zone (modern.js airZone)
     if (this.airZone?.[i]) return false;
     // nor on a town's square or its parade pad (_keepClear)
