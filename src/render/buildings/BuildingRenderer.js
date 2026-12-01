@@ -94,7 +94,8 @@ const towerVariant = (b) => {
 const blockVariant = (b) => ((b.id * 40503) >>> 0) % 3;
 function archKey(b, def, lvl, realmEra = 0) {
   const era = lookEra(b, realmEra);
-  if (def.modern) return `${b.type}|${b.style}|${lvl}|${Math.max(4, era)}${b.type === 'skyscraper' ? '|' + towerVariant(b) : b.type === 'apartment' ? '|' + blockVariant(b) : ''}`;
+  // (round 43: a levee carrying on another's row has no pump house of its own)
+  if (def.modern) return `${b.type}|${b.style}|${lvl}|${Math.max(4, era)}${b.type === 'skyscraper' ? '|' + towerVariant(b) : b.type === 'apartment' ? '|' + blockVariant(b) : b.type === 'levee' && b.pump === false ? '|1' : ''}`;
   // modern homes come in a few designs per culture (Future: four), picked by the plot's seed
   const vv = b.variant || (b.type === 'house' && era >= 5 ? Math.floor((b.seed || 0) * 997) % (era >= 7 ? 4 : 3) : 0);
   return `${b.type}|${b.style}|${lvl}|${era}${b.gilded ? 'g' : ''}${vv || b.heritage ? '|' + vv : ''}${b.heritage ? '|h' : ''}`;

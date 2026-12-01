@@ -394,10 +394,15 @@ const BUILD = {
   // embankment with a stone-faced foot running down into the water, a paved
   // crest with a low flood wall, and at one end a brick pump house with its
   // sluice and outfall (round 38 drew the neutral fallback block, a long
-  // flat grey roof with thin window bands standing in the shallows)
-  levee(g, P) {
-    const x0 = -1.46,
-      x1 = 0.52;
+  // flat grey roof with thin window bands standing in the shallows).
+  // Round 43: the bank runs the plot's whole length (its three tiles are
+  // five design units: round 42's ran about three, so a row of levees stood
+  // apart with gaps between), and variant 1, a levee carrying on another's
+  // row (breadth.js _placeLevee), is the bank alone: one pump house a row
+  levee(g, P, level = 1, variant = 0) {
+    const pump = variant !== 1;
+    const x0 = -2.5,
+      x1 = pump ? 1.55 : 2.5;
     // (its crest well over the plot, which straddles the shore at about the
     // water's level, so the bank stands out of the water)
     const yT = 0.5,
@@ -425,8 +430,9 @@ const BUILD = {
     g.quad([x0, yT + 0.004, -hc], [x1, yT + 0.004, -hc], [x1, yT + 0.004, hc], [x0, yT + 0.004, hc], P.concrete, 0, 0, [C[0], yT - 1, 0]);
     g.box((x0 + x1) / 2, yT, -hc + 0.03, x1 - x0, 0.09, 0.05, stone);
     for (let x = x0 + 0.25; x < x1 - 0.1; x += 0.45) g.box(x, yT, hc - 0.03, 0.03, 0.08, 0.03, P.steel);
+    if (!pump) return;
     // the pump house, from the water up, and its sluice
-    const px = 1.0,
+    const px = 2.0,
       pw = 0.82,
       pd = 0.72,
       ph = 0.6;

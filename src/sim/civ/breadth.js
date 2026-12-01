@@ -435,7 +435,13 @@ export const breadth = {
       }
     }
     if (!best) return null;
+    // (round 43) a levee carrying on a row already standing (end to end on
+    // the same shore, turned the same way) is the bank alone: one pump
+    // house a row (round 42: one on every levee, a row of identical huts)
+    const hz = !(best.rot & 1);
+    const row = lev.some((o) => o.rot === best.rot && (hz ? o.ty === best.z && (o.tx + 3 === best.x || best.x + 3 === o.tx) : o.tx === best.x && (o.ty + 3 === best.z || best.z + 3 === o.ty)));
     const b = this.addBuilding(v, 'levee', best.x, best.z, best.rot);
+    if (row) b.pump = false;
     // its pump house (at the model's +x end, modernModels levee) stands on
     // the highest ground under it, a little more at most (round 40: sunk
     // to its eaves where the bank's end ran into a rise)
@@ -443,7 +449,7 @@ export const breadth = {
       sn = Math.sin(b.rotation);
     const S = BUILDING.scale;
     let gp = -Infinity;
-    for (const [ox, oz] of [[1.0, 0], [0.6, 0.36], [1.4, 0.36], [0.6, -0.36], [1.4, -0.36]]) gp = Math.max(gp, w.heightAt(b.x + (ox * c + oz * sn) * S, b.z + (-ox * sn + oz * c) * S));
+    if (!row) for (const [ox, oz] of [[2.0, 0], [1.6, 0.36], [2.4, 0.36], [1.6, -0.36], [2.4, -0.36]]) gp = Math.max(gp, w.heightAt(b.x + (ox * c + oz * sn) * S, b.z + (-ox * sn + oz * c) * S));
     if (gp > b.y) b.y = Math.min(b.y + 0.15, gp);
     this._connectToRoads?.(v, Math.floor(b.doorX), Math.floor(b.doorZ));
     return b;
