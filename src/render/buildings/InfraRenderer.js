@@ -122,14 +122,50 @@ const COL = {
   pylon: 0x7a8288,
 };
 
-// A lean emitter: flat-shaded quads with colour and a glow mask.
+// A lean emitter: flat-shaded quads with colour and a glow mask. Round 43:
+// written straight into growing typed arrays (round 42 pushed every float
+// onto plain arrays and copied them out, most of a stretch's cost)
 class Emit {
   constructor() {
-    this.P = [];
-    this.N = [];
-    this.C = [];
-    this.G = [];
+    this.n = 0; // vertices
+    this._cap = 0;
+    this._P = this._N = this._C = this._G = null;
+    this._grow(1536);
     this._c = new THREE.Color();
+    this._hex = -1;
+  }
+  _grow(cap) {
+    const P = new Float32Array(cap * 3),
+      N = new Float32Array(cap * 3),
+      C = new Float32Array(cap * 3),
+      G = new Float32Array(cap);
+    if (this.n) {
+      P.set(this._P.subarray(0, this.n * 3));
+      N.set(this._N.subarray(0, this.n * 3));
+      C.set(this._C.subarray(0, this.n * 3));
+      G.set(this._G.subarray(0, this.n));
+    }
+    this._P = P;
+    this._N = N;
+    this._C = C;
+    this._G = G;
+    this._cap = cap;
+  }
+  _v(p, nx, ny, nz, r, g, b, glow) {
+    const k = this.n * 3;
+    this._P[k] = p[0];
+    this._P[k + 1] = p[1];
+    this._P[k + 2] = p[2];
+    this._N[k] = nx;
+    this._N[k + 1] = ny;
+    this._N[k + 2] = nz;
+    this._C[k] = r;
+    this._C[k + 1] = g;
+    this._C[k + 2] = b;
+    this._G[this.n++] = glow;
+  }
+  get P() {
+    return this._P.subarray(0, this.n * 3);
   }
   quad(a, b, c, d, hex, glow = 0) {
     const ux = b[0] - a[0],
@@ -150,14 +186,18 @@ class Emit {
     // winding, and round 42's normals flipped up when they faced down were
     // turned away from a viewer above, those faces drawn black: the dark
     // wedge under a line's end, the dark flaps of banks)
-    this._c.setHex(hex);
-    const { r, g, b: bb } = this._c;
-    for (const p of [a, b, c, a, c, d]) {
-      this.P.push(p[0], p[1], p[2]);
-      this.N.push(nx, ny, nz);
-      this.C.push(r, g, bb);
-      this.G.push(glow);
+    if (hex !== this._hex) {
+      this._hex = hex;
+      this._c.setHex(hex);
     }
+    const { r, g, b: bb } = this._c;
+    if (this.n + 6 > this._cap) this._grow(this._cap * 2);
+    this._v(a, nx, ny, nz, r, g, bb, glow);
+    this._v(b, nx, ny, nz, r, g, bb, glow);
+    this._v(c, nx, ny, nz, r, g, bb, glow);
+    this._v(a, nx, ny, nz, r, g, bb, glow);
+    this._v(c, nx, ny, nz, r, g, bb, glow);
+    this._v(d, nx, ny, nz, r, g, bb, glow);
   }
   // a box between two ground points (a beam of width w, height h, top at y)
   bar(ax, az, bx, bz, ya, yb, w, h, hex, glow = 0, sides = true) {
@@ -200,19 +240,20 @@ class Emit {
     const v = new THREE.Vector3(),
       nn = new THREE.Vector3();
     const nm = new THREE.Matrix3().getNormalMatrix(m);
+    const q = [0, 0, 0];
+    while (this.n + p.length / 3 > this._cap) this._grow(this._cap * 2);
     for (let i = 0; i < p.length; i += 3) {
       v.set(p[i], p[i + 1], p[i + 2]).applyMatrix4(m);
       nn.set(n[i], n[i + 1], n[i + 2]).applyMatrix3(nm).normalize();
-      this.P.push(v.x, v.y, v.z);
-      this.N.push(nn.x, nn.y, nn.z);
-      this.C.push(c[i], c[i + 1], c[i + 2]);
-      this.G.push(0);
+      (q[0] = v.x), (q[1] = v.y), (q[2] = v.z);
+      this._v(q, nn.x, nn.y, nn.z, c[i], c[i + 1], c[i + 2], 0);
     }
   }
   // (round 35) the emitted arrays, kept per stretch of track so a rebuild
   // re-emits only what changed
   pack() {
-    return { P: Float32Array.from(this.P), N: Float32Array.from(this.N), C: Float32Array.from(this.C), G: Float32Array.from(this.G) };
+    const n = this.n;
+    return { P: this._P.slice(0, n * 3), N: this._N.slice(0, n * 3), C: this._C.slice(0, n * 3), G: this._G.slice(0, n) };
   }
 }
 
@@ -336,6 +377,7 @@ export class InfraRenderer {
 
   reset() {
     this._ver = -1;
+    this._msig = null;
     this._segGeo.clear();
     this._powGeo.clear();
     for (const ck of [...this._chunks.keys()]) this._setChunk(ck, null);
@@ -1591,34 +1633,59 @@ export class InfraRenderer {
       g.computeBoundingSphere();
       return g;
     };
-    const wire = joinArrays(parts, 'wire'),
-      far = joinArrays(parts, 'far');
-    // (round 37) the tunnel mouths, merged where they stand side by side
-    const mp = this._mouths(parts);
-    let mg = null;
-    if (mp) {
-      mg = new THREE.BufferGeometry();
-      mg.setAttribute('position', new THREE.BufferAttribute(mp.P, 3));
-      mg.setAttribute('normal', new THREE.BufferAttribute(mp.N, 3));
-      mg.setAttribute('color', new THREE.BufferAttribute(mp.C, 3));
-      mg.setAttribute('aGlow', new THREE.BufferAttribute(mp.G, 1));
-      mg.computeBoundingSphere();
+    // (round 43) the tunnel mouths again only when the parts with mouths
+    // changed (round 41 merged and uploaded them again on every chunk's
+    // change), and the wires and the far-zoom lines (joined over every
+    // part on the map) only when they are next shown (_lod): round 42
+    // joined both on every change, at every zoom
+    const msig = parts
+      .filter((p) => p.portals?.length)
+      .map((p) => p.id)
+      .join(',');
+    if (msig !== this._msig) {
+      this._msig = msig;
+      // (round 37) the tunnel mouths, merged where they stand side by side
+      const mp = this._mouths(parts);
+      let mg = null;
+      if (mp) {
+        mg = new THREE.BufferGeometry();
+        mg.setAttribute('position', new THREE.BufferAttribute(mp.P, 3));
+        mg.setAttribute('normal', new THREE.BufferAttribute(mp.N, 3));
+        mg.setAttribute('color', new THREE.BufferAttribute(mp.C, 3));
+        mg.setAttribute('aGlow', new THREE.BufferAttribute(mp.G, 1));
+        mg.computeBoundingSphere();
+      }
+      set('mouthMesh', mg, (g) => {
+        const o = new THREE.Mesh(g, this.mat);
+        o.receiveShadow = true;
+        o.name = 'infra-mouths';
+        return o;
+      });
     }
-    set('mouthMesh', mg, (g) => {
-      const o = new THREE.Mesh(g, this.mat);
-      o.receiveShadow = true;
-      o.name = 'infra-mouths';
-      return o;
-    });
-    set('wires', wire.length ? lines(wire) : null, (g) => new THREE.LineSegments(g, this.wireMat));
-    set('far', far.length ? lines(far, joinArrays(parts, 'farC')) : null, (g) => new THREE.LineSegments(g, this.farMat));
+    this._lines = { parts, set, lines, wire: true, far: true };
     this._lod(true);
+  }
+  // (round 43) the wires or the far-zoom lines of the parts last drawn,
+  // joined when first shown after a change
+  _joinLines(which) {
+    const L = this._lines;
+    if (!L?.[which]) return;
+    L[which] = false;
+    if (which === 'wire') {
+      const wire = joinArrays(L.parts, 'wire');
+      L.set('wires', wire.length ? L.lines(wire) : null, (g) => new THREE.LineSegments(g, this.wireMat));
+    } else {
+      const far = joinArrays(L.parts, 'far');
+      L.set('far', far.length ? L.lines(far, joinArrays(L.parts, 'farC')) : null, (g) => new THREE.LineSegments(g, this.farMat));
+    }
   }
 
   _lod(force = false) {
     const D = this.game.cameraRig?.cur?.dist ?? 60;
     const isFar = D > FAR || !!this.game.view?.far;
     const wires = D < WIRE_D;
+    if (isFar && this._lines?.far) this._joinLines('far');
+    if (!isFar && wires && this._lines?.wire) this._joinLines('wire');
     if (!force && isFar === this._isFar && wires === this._wiresOn) return;
     this._isFar = isFar;
     this._wiresOn = wires;
