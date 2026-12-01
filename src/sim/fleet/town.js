@@ -135,12 +135,119 @@ export const town = {
   // (round 39) A loop for the town's bus: room for one, or the one its bus
   // runs still standing (its stops on paved streets): new streets and plots
   // can leave no room to lay one afresh while the loop in use stands
+  // (round 43) ...or the one it ran last, its stops moved onto the nearest
+  // street where the street plan changed (_townKeepStops): Elderley, the
+  // capital, ran a bus at years 6 and 21 and none at year 14, while its
+  // streets grew and no stop of the old line stood on a street any more
   _townBusLoop(t) {
     if (this._townLoopable(t)) return true;
-    const S = t._loopStops;
-    if (!S || S.length < 3) return false;
-    const use = this.game.civ.use;
-    return S.every((st) => use[st.i] === USE.ROAD && this._townInPave(t, st.x, st.z));
+    return !!this._townKeepStops(t, t._loopStops);
+  },
+  // (round 43) The stops a bus ran (at least three), still standing where
+  // the town's streets have changed: each stop on a street a bus may stop
+  // on, inside the paving, stays; one whose street is gone (a plot or a
+  // building laid over it, the square grown over it) moves to the nearest
+  // such street within three tiles, kept well apart from the others (3.6
+  // tiles and more) and on one stretch of joined-up streets with them. A
+  // stop that cannot move is dropped; three at the least, or null (never a
+  // two-stop shuttle). Kept with the town's streets (_townRoads).
+  _townKeepStops(t, S) {
+    if (!S || S.length < 3) return null;
+    const R = this._townRoads(t);
+    const key = S.map((s) => s.i).join(',') + (S.line ? 'L' : '');
+    if (R.keepK === key) return R.keep;
+    R.keepK = key;
+    R.keep = null;
+    const w = this.world;
+    const civ = this.game.civ;
+    const use = civ.use;
+    const kc = civ.keepClear?.length === use.length ? civ.keepClear : null;
+    const wide = new Set(this._townWide(R));
+    const P = (i) => [(i % w.w) + 0.5, ((i / w.w) | 0) + 0.5];
+    const ok = (i) => wide.has(i) && use[i] === USE.ROAD && !kc?.[i] && this._townInPave(t, P(i)[0], P(i)[1]);
+    const GAP = 3.6;
+    // the stretch most of the old stops stand on (or nearest)
+    const votes = new Map();
+    for (const s of S) {
+      const c = ok(s.i) ? R.comp.get(s.i) : null;
+      if (c != null) votes.set(c, (votes.get(c) || 0) + 1);
+    }
+    const order = [...votes].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
+    if (!order.length) {
+      // (no stop on a street: the stretch nearest the first)
+      let bd = 9;
+      for (const i of wide) {
+        const [x, z] = P(i);
+        const d = (x - S[0].x) ** 2 + (z - S[0].z) ** 2;
+        if (d < bd && ok(i)) (bd = d), (order[0] = R.comp.get(i));
+      }
+    }
+    const marks = this._stopMarks(t);
+    for (const cid of order.slice(0, 2)) {
+      const out = [];
+      for (const s of S) {
+        let j = ok(s.i) && R.comp.get(s.i) === cid ? s.i : -1;
+        const far = (i) => out.every((o) => Math.hypot(P(i)[0] - o.x, P(i)[1] - o.z) >= GAP);
+        if (j >= 0 && !far(j)) j = -1;
+        if (j < 0) {
+          let bd = 9.01;
+          const sx = Math.floor(s.x),
+            sz = Math.floor(s.z);
+          for (let dz = -3; dz <= 3; dz++)
+            for (let dx = -3; dx <= 3; dx++) {
+              const x = sx + dx,
+                z = sz + dz;
+              if (!w.inBounds(x, z)) continue;
+              const i = z * w.w + x;
+              const d = dx * dx + dz * dz;
+              if (d < bd && ok(i) && R.comp.get(i) === cid && far(i)) (bd = d), (j = i);
+            }
+        }
+        if (j < 0) continue;
+        if (j === s.i) {
+          out.push(s);
+          continue;
+        }
+        // (moved: its landmark's name while the landmark still stands by it, else the street's)
+        const [x, z] = P(j);
+        const mk = marks.find((o) => o.name === s.label);
+        const used = new Set(out.map((o) => o.label));
+        const label = mk && mk.d(x, z) < 2.6 && !used.has(s.label) ? s.label : this._streetName(t, j, used);
+        out.push(this._townStop(j, 'stop', label));
+      }
+      if (out.length < 3) continue;
+      let line = !!S.line;
+      if (!line) {
+        // (a loop whose third stop moved onto the line of the other two runs out and back)
+        let flat = true;
+        for (let a = 0; a < out.length && flat; a++)
+          for (let b = a + 1; b < out.length && flat; b++)
+            for (let c = b + 1; c < out.length && flat; c++) {
+              const A = out[a],
+                B = out[b],
+                C = out[c];
+              const long = Math.max(Math.hypot(B.x - A.x, B.z - A.z), Math.hypot(C.x - A.x, C.z - A.z), Math.hypot(C.x - B.x, C.z - B.z)) || 1;
+              if (Math.abs((B.x - A.x) * (C.z - A.z) - (B.z - A.z) * (C.x - A.x)) / long >= 2) flat = false;
+            }
+        if (flat) {
+          line = true;
+          let fa = out[0],
+            fb = out[1],
+            fd = -1;
+          for (const a of out)
+            for (const b of out) {
+              const d = Math.hypot(a.x - b.x, a.z - b.z);
+              if (d > fd) (fd = d), (fa = a), (fb = b);
+            }
+          out.sort((a, b) => (a.x - fa.x) * (fb.x - fa.x) + (a.z - fa.z) * (fb.z - fa.z) - ((b.x - fa.x) * (fb.x - fa.x) + (b.z - fa.z) * (fb.z - fa.z)));
+        }
+      }
+      // (all standing as they were: the same stops)
+      if (line === !!S.line && out.length === S.length && out.every((o, j) => o === S[j])) return (R.keep = S);
+      out.line = line;
+      return (R.keep = out);
+    }
+    return null;
   },
   // The stretch of streets a loop fits on (the main one first, else the next
   // longest two), or null; kept with the town's streets
@@ -177,13 +284,18 @@ export const town = {
     // stop, then with the streets that run past the square too
     for (const line of [false, true])
       for (const wide of [false, true]) {
-        for (const [c, b] of cands(wide ? this._townWide(R) : R.all))
-          if ((line || b.n >= 8) && this._townStops(t, c, line, wide)) {
-            R.loopC = c;
+        for (const [c, b] of cands(wide ? this._townWide(R) : R.all)) {
+          const S = (line || b.n >= 8) && this._townStops(t, c, line, wide);
+          if (S) {
+            // (round 43: the stretch the stops stand on, which is the main
+            // one where this one is short, _townStops; a bus set out here
+            // stood on a stub cut off from its stops by the square)
+            R.loopC = R.comp.get(S[0].i) ?? c;
             R.loopLine = line;
             R.loopWide = wide;
-            return c;
+            return R.loopC;
           }
+        }
       }
     return R.loopC;
   },
@@ -200,16 +312,26 @@ export const town = {
   // (round 41) The stops for a town's bus: a loop on the stretch it stands
   // on, the main one or the one a loop fits on; else a line out and back on
   // one of them (the stops carry `line`)
+  // (round 43: each kind first on the stretch the bus stands on, where the
+  // stops stand on it, so it need not cross the square to reach them: a bus
+  // on a stub of the hall's street was given stops past the square and
+  // stood ten seconds at a time asking the way)
   _townBusStops(t, v) {
     const R = this._townRoads(t);
     const lc = this._townLoopComp(t);
-    const cs = [this._townComp(t, v), R.main, lc].filter((c, j, a) => c != null && a.indexOf(c) === j);
-    for (const line of [false, true])
+    const vc = this._townComp(t, v);
+    const cs = [vc, R.main, lc].filter((c, j, a) => c != null && a.indexOf(c) === j);
+    for (const line of [false, true]) {
+      for (const wide of [false, true]) {
+        const S = this._townStops(t, vc, line, wide);
+        if (S && R.comp.get(S[0].i) === vc) return S;
+      }
       for (const wide of [false, true])
         for (const c of cs) {
           const S = this._townStops(t, c, line, wide);
           if (S) return S;
         }
+    }
     return null;
   },
   // Every couple of seconds (Fleet.tick): the towns that keep a town fleet,
@@ -260,7 +382,8 @@ export const town = {
         const key = `${c.t.id}|${kind}|${c.k.id}`;
         keep.add(key);
         // (a bus kept on after its loop gave out is not sent out afresh)
-        if (!have.has(key) && spawns > 0 && (kind !== 'bus' || this._townLoopable(c.t)) && this._townSpawn(kind, c.k, c.t)) spawns--;
+        // (round 43: or where the stops of its last run still stand)
+        if (!have.has(key) && spawns > 0 && (kind !== 'bus' || this._townBusLoop(c.t)) && this._townSpawn(kind, c.k, c.t)) spawns--;
       }
       if (room <= 0) break;
     }
@@ -515,6 +638,10 @@ export const town = {
   // (round 35) Stuck out of view on a short stretch of street with nothing
   // to do there: moved onto the town's main streets
   _townRelocate(v, t) {
+    // (round 43: a bus at one of its own stops, which may stand on another
+    // stretch than the main one, kept since the streets changed)
+    const S = v.mission?.job === 'loop' ? v.mission.stops : null;
+    if (S?.length) return this._townPlace(v, this._townStop(S[(this.rng() * S.length) | 0].i, 'start', null));
     const R = this._townRoads(t);
     let L = R.curb.filter((i) => R.comp.get(i) === R.main);
     if (L.length < 4) L = R.all.filter((i) => R.comp.get(i) === R.main);
@@ -549,8 +676,14 @@ export const town = {
   },
   _townSpawn(kind, k, t) {
     const R = this._townRoads(t);
-    // (round 39: a bus on the stretch its loop fits on)
-    const cid = (kind === 'bus' ? this._townLoopComp(t) : null) ?? R.main;
+    // (round 39: a bus on the stretch its loop fits on; round 43: else on
+    // the stretch where the stops of the town's last run still stand)
+    let cid = kind === 'bus' ? this._townLoopComp(t) : null;
+    if (cid == null && kind === 'bus') {
+      const K = this._townKeepStops(t, t._loopStops);
+      if (K) cid = R.comp.get(K[0].i);
+    }
+    cid ??= R.main;
     let L = R.curb.filter((i) => R.comp.get(i) === cid);
     // (a young town's streets lie mostly round its square: too few curbs
     // off it, so any street of the main stretch will do)
@@ -565,7 +698,7 @@ export const town = {
     v.town = t.id;
     v.voyage = null;
     v.speed = 0;
-    v.mission = { type: 'town', town: true, job: JOB[kind], phase: 'out', vid: t.id, from: t.id, to: t.id, at: 'start', goal: null, fail: 0, riders: 0, parcels: 0, load: this.rng() * 0.4, seen: [], line: false, dir: 1 };
+    v.mission = { type: 'town', town: true, job: JOB[kind], phase: 'out', vid: t.id, from: t.id, to: t.id, at: 'start', goal: null, fail: 0, riders: 0, parcels: 0, load: this.rng() * 0.4, seen: [], line: false, dir: 1, hold: false };
     void w;
     return v;
   },
@@ -686,18 +819,42 @@ export const town = {
         // streets' loop; round 41: else a line out and back)
         const S = this._townBusStops(t, v);
         // (round 39: with no loop to lay afresh, the stops still standing
-        // serve on; with none, it goes off duty and says why)
-        const keep = m.stops ? m.stops.filter((s) => !bad(s)) : [];
-        if (S || keep.length < 3) {
+        // serve on; round 43: those whose street is gone move to the
+        // nearest street, _townKeepStops, the town's last run's too for a
+        // bus just set out)
+        const K = S ? null : this._townKeepStops(t, m.stops || t._loopStops);
+        if (S) {
           m.stops = S;
-          m.line = !!S?.line;
+          m.line = !!S.line;
           m.dir = 1;
           m.stopsT = now;
           m.stopsK = { pr: this._townPaved(t), n: R.all.length };
-        } else if (keep.length !== m.stops.length) m.stops = keep;
+        } else if (K) {
+          if (K !== m.stops) {
+            m.stops = K;
+            m.line = !!K.line;
+            m.dir = 1;
+          }
+          m.stopsK ||= { pr: this._townPaved(t), n: R.all.length };
+          // (looked for afresh at the end of the next round, not at each stop)
+          m.stopsT = now;
+        } else m.stops = null;
         m.si = -1;
-        t._loopStops = m.stops;
-        if (!m.stops) return this._townRetire(v, 'noloop');
+        if (m.stops) t._loopStops = m.stops;
+        // (round 43) none: it waits where it stands and looks again while the
+        // town still wants a bus (a route laid or kept within WANT_KEEP s);
+        // it goes off duty, saying why, only once none has stood all that
+        // while (_townPlan); it read "OFF: noloop" at once as the streets grew
+        m.hold = !m.stops;
+        if (!m.stops) {
+          if (!this._townWants(t).includes('bus')) return this._townRetire(v, 'noloop');
+          v.state = 'work';
+          v.stateT = 0;
+          v.path = null;
+          m.wait = 4 + this.rng() * 2;
+          if (!m.at || m.at === 'night' || m.at === 'off') m.at = 'start';
+          return;
+        }
       }
       if (m.stops) {
         // (from where it was set down, the stop after the nearest)
@@ -734,7 +891,9 @@ export const town = {
     // (round 35) the square laid down across its street since it set out
     // (it stands on a stretch cut off from its goal's): after a few tries it
     // crosses the square, slowly, to get there
-    if (!path && tgt && (m.fail || 0) >= 4) {
+    // (round 43: a bus with its stops past the square crosses at once, as
+    // waiting there would leave it standing with no route on its card)
+    if (!path && tgt && ((m.fail || 0) >= 4 || m.job === 'loop')) {
       const R = this._townRoads(t);
       if (R.comp.get(Math.floor(v.z) * this.world.w + Math.floor(v.x)) !== R.comp.get(tgt.i)) path = this._townLeg(t, v.x, v.z, tgt.x, tgt.z, true);
     }
@@ -800,11 +959,17 @@ export const town = {
     const m = v.mission;
     let s = null;
     if (m.job === 'loop') {
-      const S = m.stops || this._townBusStops(t, v);
+      const S = m.stops || this._townBusStops(t, v) || this._townKeepStops(t, t._loopStops);
       let bd = Infinity;
       if (S) for (const o of S) {
         const d = this.dist(o.x, o.z, v.x, v.z);
         if (d < bd) (bd = d), (s = o);
+      }
+      // (round 43: with no stops at all, waiting for a route, it parks where it stands)
+      if (!S) {
+        m.at = 'night';
+        m.goal = { x: v.x, z: v.z, heading: null, at: 'night', label: null };
+        return null;
       }
     } else s = this._townLate(m.job) ? this._townCurbNear(v, t) : this._townDepot(v, t);
     if (!s) return null;
@@ -959,6 +1124,25 @@ export const town = {
         const p2 = grow([first, s2]);
         if (p2.length >= 3) {
           pick = p2;
+          break;
+        }
+      }
+    }
+    // (round 43) a line from the stop by the hall can leave no room for two
+    // more where a line from one end of the street would (Elderley's
+    // street beside its square, seven tiles long, with the hall door half
+    // way along): the tiles farthest from it in turn
+    if (pick.length < 3 && line) {
+      const [fx, fz] = P(first);
+      const fd = (i) => Math.hypot(P(i)[0] - fx, P(i)[1] - fz) - bad(i) * 0.5;
+      const ends = L.filter((i) => i !== first)
+        .sort((a, b) => fd(b) - fd(a))
+        .slice(0, 12);
+      for (const e of ends) {
+        const p2 = grow([e]);
+        if (p2.length >= 3) {
+          pick = p2;
+          first = e;
           break;
         }
       }
@@ -1170,6 +1354,8 @@ export const town = {
       return g?.at === 'dump' ? 'Taking the trash to the dump' : g?.at === 'depot' ? 'Driving back to the depot' : 'Collecting the trash';
     }
     if (m.at === 'night') return 'Parked for the night';
+    // (round 43) no route for a moment while the streets are relaid
+    if (m.hold) return 'Waiting for its new route';
     if (m.at === 'start' || m.at === 'off' || !m.at) return 'Setting out on its rounds';
     if (m.job === 'loop') return `Picking up riders at the ${g?.label || 'next'} stop`;
     if (m.job === 'deliver') return m.at === 'depot' ? 'Loading parcels at the depot' : `Dropping off a parcel at ${g?.label || 'a house'}`;

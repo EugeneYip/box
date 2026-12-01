@@ -97,10 +97,27 @@ export class Picker {
     if (_v.z > 1 || _v.z < -1) return null;
     return [rect.left + (_v.x * 0.5 + 0.5) * rect.width, rect.top + (-_v.y * 0.5 + 0.5) * rect.height];
   }
-  // Height of a creature or craft's body in world units.
+  // Height of a creature or craft's body in world units. (A creature's runs
+  // at about a third of the drawn figure, def.size already holding the
+  // world's creature factor; the pin, the follow camera and the focus blur
+  // are tuned to it. The picker itself hit-tests drawnHeight.)
   bodyHeight(o) {
     if (o.def?.cls || o.cls) return 0.5 * VEHICLE.rel * Math.max(0.6, o.def?.size || 1);
     return (o.def?.height ?? 0.6) * UNIT.scale * (o.scale || 1) * (o.def?.size || 1);
+  }
+  // (round 43) The height of a creature's figure as the unit renderer draws
+  // it this frame: its design height times def.size (which holds the
+  // creature factor), its own scale, the renderer's far-zoom boost, and a
+  // child's smaller size; a craft's body as bodyHeight. bodyHeight is about
+  // a third of the drawn person, so a click on a person's head or hat at
+  // the closest zoom missed them.
+  drawnHeight(o) {
+    if (o.def?.cls || o.cls) return this.bodyHeight(o);
+    const def = o.def || {};
+    const boost = def.kind === 'monster' ? 1 + ((this.game.unitRenderer?.boost || 1) - 1) * 0.35 : this.game.unitRenderer?.boost || 1;
+    const child = o.age != null && def.maturity > 0 && o.age < def.maturity ? 1 - o.age / def.maturity : 0;
+    const shrink = def.kind === 'humanoid' ? 1 - 0.42 * child : child > 0 ? 1 - 0.5 * Math.pow(child, 0.8) : 1;
+    return (def.height ?? 0.6) * (o.scale || 1) * (def.size || UNIT.scale) * boost * shrink;
   }
   // (round 35) How near (CSS px) to a person's or vehicle's body on screen a
   // click or tap still takes it before a building or a village does: a finger
@@ -165,7 +182,7 @@ export class Picker {
         if (o.alive === false || o._hid || (o.data && (o.data.inside || o.data.aboard != null))) continue;
         const y0 = W.surfaceAt(x, z);
         const a = this.project(x, y0, z);
-        const b = this.project(x, y0 + this.bodyHeight(o), z);
+        const b = this.project(x, y0 + this.drawnHeight(o), z);
         if (!a || !b) continue;
         const dx = b[0] - a[0],
           dy = b[1] - a[1];
@@ -193,7 +210,7 @@ export class Picker {
       oz = dp.z;
     const y0 = o.y ?? W.surfaceAt(ox, oz);
     const a = this.project(ox, y0, oz);
-    const b = this.project(ox, y0 + this.bodyHeight(o), oz);
+    const b = this.project(ox, y0 + this.drawnHeight(o), oz);
     if (!a || !b) return Infinity;
     const dx = b[0] - a[0],
       dy = b[1] - a[1];

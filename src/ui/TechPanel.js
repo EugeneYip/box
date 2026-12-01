@@ -127,7 +127,8 @@ export function techPanel(ui, kingdomId) {
       const beyond = e > cap;
       const whole = e < curE && techs.every((t) => has(k, t.id));
       if (whole) done.push([e, techs.length]);
-      const col = el('div', { class: 'ws-tech__col' + (e <= era ? ' is-reached' : '') + (e === curE ? ' is-cur' : '') + (beyond ? ' is-capped' : '') + (whole ? ' is-done' : ''), 'data-tip': beyond ? `Beyond the latest era the World Laws allow (${eras[cap] || ''})` : null }, el('div', { class: `ws-tech__era is-era${e}`, html: `${uiIcon(ERA_ICON[e] || 'chronicle')}<span>${esc(eras[e] || `Era ${e + 1}`)}</span>${e === era ? '<em class="ws-tech__curtag">Current era</em>' : e === curE ? '<em class="ws-tech__curtag is-next" data-tip="The realm is in the ' + esc(eras[era] || '') + ' era and studies this era\'s arts">Studying</em>' : ''}` }));
+      // (round 43: a capped era's tip on its header, not over its cards)
+      const col = el('div', { class: 'ws-tech__col' + (e <= era ? ' is-reached' : '') + (e === curE ? ' is-cur' : '') + (beyond ? ' is-capped' : '') + (whole ? ' is-done' : '') }, el('div', { class: `ws-tech__era is-era${e}`, 'data-tip': beyond ? `Beyond the latest era the World Laws allow (${eras[cap] || ''})` : null, html: `${uiIcon(ERA_ICON[e] || 'chronicle')}<span>${esc(eras[e] || `Era ${e + 1}`)}</span>${e === era ? '<em class="ws-tech__curtag">Current era</em>' : e === curE ? '<em class="ws-tech__curtag is-next" data-tip="The realm is in the ' + esc(eras[era] || '') + ' era and studies this era\'s arts">Studying</em>' : ''}` }));
       let sideHead = false;
       for (const t of techs) {
         if (t.side && !sideHead) {
@@ -141,11 +142,11 @@ export function techPanel(ui, kingdomId) {
         const ul = Array.isArray(t.unlocks) ? t.unlocks : [];
         const more = ul.length > 1 ? ` and ${ul.length - 1} more` : '';
         const ready = !got && (t.requires || []).every((r) => has(k, r));
-        // (round 39) the tip holds only what the card does not show: the rest
-        // of what the art brings, else its description (its branch, state and
-        // needs are on the card; the four-part tip over Combustion Engine hid
-        // the Electricity card above it)
-        const tip = ul.length > 1 ? `Also ${got ? 'brought' : 'brings'}: ${ul.slice(1).join('; ')}` : t.description || null;
+        // (round 43) no floating tip: on desktop the card's line holds the
+        // whole list where it fits, else the card opens in place while the
+        // pointer rests on it (the tip under Combustion Engine hid the whole
+        // Flight card below it, in five hovers of six); on phones the line
+        // drops its "Brought:" word, so the unlock itself shows
         const word = got ? 'Brought' : 'Brings';
         // (round 41) a click or tap on the card opens it in place: the whole
         // list of what it brings and its description, wrapped, nothing cut (a
@@ -156,7 +157,7 @@ export function techPanel(ui, kingdomId) {
         const moreBtn = more || desc ? el('button', { class: 'ws-techcard__more' + (more ? '' : ' is-touchonly'), type: 'button', 'aria-expanded': 'false', text: more || ' more' }) : null;
         const card = el(
           'div',
-          { class: 'ws-techcard' + (t.side ? ' is-side' : '') + (got ? ' is-learned' : now ? ' is-now' : ready ? ' is-ready' : ' is-locked'), 'data-tip': tip, tabindex: '0', 'aria-expanded': 'false' },
+          { class: 'ws-techcard' + (t.side ? ' is-side' : '') + (got ? ' is-learned' : now ? ' is-now' : ready ? ' is-ready' : ' is-locked'), tabindex: '0', 'aria-expanded': 'false' },
           el('span', { class: 'ws-techcard__state', html: uiIcon(got ? 'good' : now ? 'sparkle' : ready ? 'chev-right' : 'shield') }),
           el(
             'span',
@@ -164,31 +165,32 @@ export function techPanel(ui, kingdomId) {
             // name, and for a locked card what is still missing, on one line
             el('span', { class: 'ws-techcard__head' }, el('b', { text: t.name || prettyId(t.id) }), t.side ? el('i', { class: `ws-techcard__branch is-${t.branch || 'x'}`, text: BRANCH_NAME[t.branch] || prettyId(t.branch || '') }) : null, !got && !ready && missing.length ? el('em', { class: 'ws-techcard__needs', text: `needs ${missing.join(', ')}` }) : null),
             // what it brought (learned) or brings: the item may be cut short, "and N more" never is
-            ul.length ? el('small', { class: 'ws-techcard__brings' }, el('span', { class: 'ws-techcard__item', text: `${word}: ${ul[0]}` }), moreBtn) : t.description ? el('small', { class: 'ws-techcard__only', text: t.description }) : null,
+            ul.length ? el('small', { class: 'ws-techcard__brings' }, el('span', { class: 'ws-techcard__item' }, el('span', { class: 'ws-techcard__word', text: `${word}: ` }), el('span', { class: 'ws-techcard__list', text: ul[0] })), moreBtn) : t.description ? el('small', { class: 'ws-techcard__only', text: t.description }) : null,
             desc,
           ),
           now && nowPct != null ? el('span', { class: 'ws-meter' }, el('i', { style: `width:${(nowPct * 100).toFixed(1)}%` })) : null,
         );
-        const setOpen = (open) => {
+        const list = card.querySelector('.ws-techcard__list');
+        // (round 43) full: the whole list fits on the closed card's line (desktop)
+        let full = false;
+        // how it was opened: 'hover' closes again when the pointer leaves
+        let openBy = null;
+        const setOpen = (open, by = 'click') => {
+          openBy = open ? by : null;
           card.classList.toggle('is-open', open);
           card.setAttribute('aria-expanded', open ? 'true' : 'false');
           const box = card.querySelector('.ws-techcard__brings');
           if (box) {
             box.classList.toggle('is-open', open);
-            box.querySelector('.ws-techcard__item').textContent = `${word}: ${open ? ul.join('; ') : ul[0]}`;
+            list.textContent = open || full ? ul.join('; ') : ul[0];
           }
           if (desc) desc.hidden = !open;
           if (moreBtn) {
             moreBtn.textContent = open ? ' less' : more || ' more';
             moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
           }
-          // an open card already shows everything its tip would say
-          if (open) {
-            card.removeAttribute('data-tip');
-            if (ui.popover?.target === card) ui.popover.hide();
-          } else if (tip) card.setAttribute('data-tip', tip);
         };
-        const toggle = () => setOpen(!card.classList.contains('is-open'));
+        const toggle = () => setOpen(!card.classList.contains('is-open') || openBy === 'hover');
         if (moreBtn)
           moreBtn.addEventListener('click', (ev) => {
             ev.stopPropagation();
@@ -200,6 +202,33 @@ export function techPanel(ui, kingdomId) {
           if (String(globalThis.getSelection?.() || '').length) return;
           toggle();
         });
+        // (round 43) desktop: the whole list on the line where it fits ("and
+        // N more" then goes); else the card opens in place while the pointer
+        // rests on it a moment, and closes when it leaves (a click keeps it open)
+        if (ul.length > 1) {
+          card._fit = () => {
+            if (openBy || ui.root?.classList.contains('is-touch')) return;
+            const item = card.querySelector('.ws-techcard__item');
+            full = true;
+            list.textContent = ul.join('; ');
+            full = !(item.scrollHeight > item.clientHeight + 1 || item.scrollWidth > item.clientWidth + 1);
+            if (!full) list.textContent = ul[0];
+            card.classList.toggle('is-full', full);
+            if (moreBtn) moreBtn.hidden = full;
+          };
+          let hoverT = 0;
+          card.addEventListener('pointerenter', (ev) => {
+            if (ev.pointerType !== 'mouse' || full || openBy) return;
+            clearTimeout(hoverT);
+            hoverT = setTimeout(() => {
+              if (card.isConnected && card.matches(':hover') && !openBy) setOpen(true, 'hover');
+            }, 260);
+          });
+          card.addEventListener('pointerleave', () => {
+            clearTimeout(hoverT);
+            if (openBy === 'hover') setOpen(false);
+          });
+        }
         card.addEventListener('keydown', (ev) => {
           if (ev.target !== card || (ev.key !== 'Enter' && ev.key !== ' ')) return;
           ev.preventDefault();
@@ -220,6 +249,8 @@ export function techPanel(ui, kingdomId) {
           btn.textContent = open ? 'Fold them' : 'Show them';
           btn.setAttribute('aria-expanded', open ? 'true' : 'false');
           spread();
+          // (the columns change width: the lines are fitted afresh)
+          requestAnimationFrame(() => grid.dispatchEvent(new Event('ws-fit')));
         },
       });
       top.append(
@@ -250,6 +281,18 @@ export function techPanel(ui, kingdomId) {
     // the era headers stick just under the sticky header
     const measure = () => body.style.setProperty('--tt', `${Math.round(top.getBoundingClientRect().height)}px`);
     if (typeof ResizeObserver === 'function') new ResizeObserver(measure).observe(top);
+    // (round 43) desktop: which cards' whole list fits on their line, again
+    // as the panel's width changes
+    let fitW = -1;
+    const fitAll = () => {
+      if (!grid.isConnected) return;
+      const w = Math.round(grid.getBoundingClientRect().width);
+      if (w === fitW || !w) return;
+      fitW = w;
+      for (const c of grid.querySelectorAll('.ws-techcard')) c._fit?.();
+    };
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => requestAnimationFrame(fitAll)).observe(grid);
+    grid.addEventListener('ws-fit', () => ((fitW = -1), fitAll()));
     // open at the realm's own era, not at the Hearth era
     setTimeout(() => {
       if (!body.isConnected) return;

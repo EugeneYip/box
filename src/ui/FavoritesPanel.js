@@ -25,6 +25,8 @@ export class FavoritesPanel {
     this.ui = ui;
     this.game = ui.game;
     this.store = store;
+    // (round 43) village id -> until when its row keeps saying "Starving"
+    this._starveT = new Map();
     store.describe = (e) => this.info(e);
     this.el = el('aside', { class: 'ws-side ws-glass ws-orn ws-favs', 'aria-label': 'Favorites' });
     this.countEl = el('span', { class: 'ws-side__count', text: '0' });
@@ -231,7 +233,14 @@ export class FavoritesPanel {
       // flipped to "Raising 19 buildings" while the town still went hungry)
       const low = v.starving || (v.foodCap > 0 && v.food / v.foodCap < 0.1);
       // (round 41) at FOOD 0 the line says so in red: "Starving"
-      const starve = v.foodCap > 0 && Math.floor(v.food || 0) <= 0;
+      // (round 43) ...and holds it a few seconds once shown: as food regrew
+      // the row flipped back to "Short of food 11 / 360" and on again
+      const now = performance.now();
+      const hold = this._starveT;
+      let starve = v.foodCap > 0 && Math.floor(v.food || 0) <= 0;
+      if (starve) hold.set(v.id, now + 6000);
+      else if ((hold.get(v.id) || 0) > now && low) starve = true;
+      else hold.delete(v.id);
       const doing = starve ? 'Starving' : low ? 'Short of food' : building ? `Raising ${building} building${building > 1 ? 's' : ''}` : war ? 'Its realm is at war' : 'Living in peace';
       return {
         name: v.name || 'Village',

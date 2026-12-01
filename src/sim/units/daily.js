@@ -278,9 +278,14 @@ export function installDaily(Units) {
         tz = Math.floor(z);
       if (!w.inBounds(tx, tz)) return false;
       const i = tz * w.w + tx;
+      // (round 43: never in a street's roadway, where the evening's bench
+      // sitters sat in the traffic; the paved square is fine)
+      if (use && use[i] === 2 && !kc?.[i]) return false;
       return w.building[i] < 0 && w.height[i] > SEA_LEVEL + 0.05 && !rm?.[i];
     };
     const rm = this.game.civ?.railMask?.length === w.size ? this.game.civ.railMask : null;
+    const use = this.game.civ?.use?.length === w.size ? this.game.civ.use : null;
+    const kc = this.game.civ?.keepClear?.length === w.size ? this.game.civ.keepClear : null;
     const used = [];
     const place = (r, a0) => {
       for (let k = 0; k < 12; k++) {
@@ -366,6 +371,50 @@ export function installDaily(Units) {
           const d = (px - x) ** 2 + (pz - z) ** 2 + (dx || dz ? 0.35 : 0);
           if (d < bd) (bd = d), (best = { x: px, z: pz });
         }
+      }
+    return best;
+  };
+
+  // (round 43) A group's middle in a street's roadway, moved off it: to the
+  // nearest corner or lawn beside the street (a dry tile that is no street,
+  // no railway and no building, within two tiles; an open one before a
+  // building plot), just inside that tile's edge so the ring (radius ring)
+  // stands at the sidewalk. null when the spot is not in a roadway (or there
+  // is nowhere to go). A group keeps its ring (no one steps to the kerb on
+  // their own), and "Gossiping at the market", three strong, stood in the
+  // middle of a road junction. With u, for that person's own spot (ground
+  // they can walk on).
+  P._groupOff = function (x, z, ring = 0.3, u = null) {
+    const g = this.game;
+    const w = g.world;
+    const civ = g.civ;
+    const use = civ?.use;
+    if (!use || use.length !== w.size) return null;
+    const tx = Math.floor(x),
+      tz = Math.floor(z);
+    if (!w.inBounds(tx, tz)) return null;
+    const ROAD = 2; // civ USE.ROAD
+    const kc = civ.keepClear?.length === w.size ? civ.keepClear : null;
+    const rm = civ.railMask?.length === w.size ? civ.railMask : null;
+    const i0 = tz * w.w + tx;
+    if (use[i0] !== ROAD || (kc && kc[i0]) || (rm && rm[i0]) || w.height[i0] <= SEA_LEVEL) return null;
+    const m = Math.min(0.45, ring + 0.08);
+    let best = null,
+      bd = Infinity;
+    for (let dz = -2; dz <= 2; dz++)
+      for (let dx = -2; dx <= 2; dx++) {
+        const ax = tx + dx,
+          az = tz + dz;
+        if (!w.inBounds(ax, az)) continue;
+        const j = az * w.w + ax;
+        // (not a street, the square, a building or its tiles, a railway or the water)
+        if (use[j] === ROAD || use[j] === 1 || (kc && kc[j]) || (rm && rm[j]) || w.building[j] >= 0 || w.height[j] <= SEA_LEVEL + 0.03) continue;
+        // (a person's own spot: ground they can stand on, no trees)
+        if (u && !this._pathable(u, ax, az)) continue;
+        const px = Math.max(ax + m, Math.min(ax + 1 - m, x)),
+          pz = Math.max(az + m, Math.min(az + 1 - m, z));
+        const d = (px - x) ** 2 + (pz - z) ** 2 + (use[j] === 3 ? 0.6 : 0);
+        if (d < bd) (bd = d), (best = { x: px, z: pz });
       }
     return best;
   };
@@ -627,7 +676,12 @@ export function installDaily(Units) {
       if (kb) opts = { ...opts, x: kb.x, z: kb.z, free: true };
     }
     if (opts.x != null) {
-      const s = opts.free ? { x: opts.x, z: opts.z } : this._dlSpot(u, opts.x, opts.z, 3, !opts.g);
+      let s = opts.free ? { x: opts.x, z: opts.z } : this._dlSpot(u, opts.x, opts.z, 3, !opts.g);
+      // (round 43) a group member's own place in a street's roadway (the
+      // ring's edge over the kerb, or the nearest open tile to a place in a
+      // yard) moves just off it, beside the sidewalk; the group keeps its ring
+      // (else onto the sidewalk itself)
+      if (s && opts.g && !opts.free && this._kerbSpot(s.x, s.z, u.id)) s = this._groupOff(s.x, s.z, 0.1, u) || this._kerbSpot(s.x, s.z, u.id) || s;
       // (round 41) half a tile off a spot on the sidewalk, in the roadway,
       // still walks there: 0.55 tiles counted as there, and a person ate or
       // did a chore in the street beside the sidewalk spot they were sent to
@@ -788,8 +842,9 @@ export function installDaily(Units) {
       if (!u.target && !u.path) {
         const dd = (dl.x - u.x) ** 2 + (dl.z - u.z) ** 2;
         // (round 41) near enough, unless that leaves them in the roadway
-        // short of a spot that is not
-        const short = dd > 0.01 && !dl.g && this._kerbSpot(u.x, u.z, u.id) && !this._kerbSpot(dl.x, dl.z, u.id);
+        // short of a spot that is not (round 43: a group's members too; one
+        // stopped 0.8 tiles short of the ring, in the street)
+        const short = dd > 0.01 && this._kerbSpot(u.x, u.z, u.id) && !this._kerbSpot(dl.x, dl.z, u.id);
         if ((dd < 0.7 && !short) || ++dl.tries > 2) this._dlArrive(u, dl);
         else if (!this.moveTo(u, dl.x, dl.z)) this._dlArrive(u, dl);
         else u.state = 'walk';
@@ -1479,8 +1534,11 @@ export function installDaily(Units) {
     const sq = others ? pl.sqs[1 + (gi % others)] : home ? { x: home.doorX, z: home.doorZ } : sq0;
     const gq = Math.floor(gi / Math.max(1, others));
     const gr = (home ? 0.9 : ng <= pl.sqs.length ? 0 : 1.1 + (gq % 3) * 0.75) * UNIT.rel;
-    const gx = sq.x + Math.sin(ga) * gr,
+    let gx = sq.x + Math.sin(ga) * gr,
       gz = sq.z + Math.cos(ga) * gr;
+    // (round 43) never in a street's roadway: on the corner or by the sidewalk
+    const off = this._groupOff(gx, gz, 0.42 * UNIT.rel, u);
+    if (off) (gx = off.x), (gz = off.z);
     const a = hash(u.id, day + 17) * Math.PI * 2;
     const rr = (0.3 + hash(u.id, 23) * 0.12) * UNIT.rel;
     const dl = this._dlStart(u, 'social', Math.min(40, Math.max(8, dur)), { x: gx + Math.sin(a) * rr, z: gz + Math.cos(a) * rr, fx: gx, fz: gz, g: home ? -(home.id + 1) : v.id * 16 + gi + 1, go: home ? 'Walking home' : pl.market ? 'Walking to the market' : 'Walking to the square', act: 'talk' });
@@ -1556,8 +1614,11 @@ export function installDaily(Units) {
       // three groups round the musician, four or five to a group
       const gi = k % 3;
       const ga = base + (gi / 3) * Math.PI * 2 + 0.5;
-      const gx = sq.x + Math.sin(ga) * 1.35 * UNIT.rel,
+      let gx = sq.x + Math.sin(ga) * 1.35 * UNIT.rel,
         gz = sq.z + Math.cos(ga) * 1.35 * UNIT.rel;
+      // (round 43) off the streets round the square, as _dlSocial
+      const off = this._groupOff(gx, gz, 0.4 * UNIT.rel, u);
+      if (off) (gx = off.x), (gz = off.z);
       const a = (Math.floor(k / 3) / 5) * Math.PI * 2 + hash(u.id, 17);
       const rr = (0.32 + hash(u.id, 23) * 0.08) * UNIT.rel;
       x = gx + Math.sin(a) * rr;

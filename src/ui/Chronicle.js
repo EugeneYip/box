@@ -34,6 +34,20 @@ export const FILTERS = [
   { id: 'life', name: 'Daily life' },
   { id: 'other', name: 'Other' },
 ];
+// (round 43) a word that ends in a stop without ending a sentence: a
+// title or a place's short form, or an initial
+const ABBR = /(?:^|[\s(])(?:St|Ste|Sts|Mt|Mte|Ft|Pt|Dr|Mr|Mrs|Ms|Jr|Sr|No|vs|etc|Co|Gen|Adm|Capt|Lt|Col|Sgt|Prof|Rev|[A-Z]|(?:[A-Z]\.)+[A-Z])\.$/;
+// a sentence break inside a text: a stop, ! or ? and a space, the stop not
+// after such a word
+function sentenceBreak(s) {
+  const re = /[.!?]\s/g;
+  let m;
+  while ((m = re.exec(s))) if (s[m.index] !== '.' || !ABBR.test(s.slice(0, m.index + 1))) return true;
+  return false;
+}
+// (round 43) an empty filter says what it has none of ("The pages are
+// blank" read as if the whole Chronicle were empty)
+const EMPTY_TITLE = { war: 'No wars yet', disaster: 'No disasters yet', realm: 'No realm news yet', settle: 'No village news yet', age: 'No new ages yet', tech: 'No discoveries yet', trade: 'No trade news yet', life: 'No daily-life news yet', other: 'Nothing else yet' };
 const EMOJI_ICON = { '🤝': 'alliance', '⚔': 'war', '🕊': 'make-peace', '🔥': 'fire', '⚑': 'banner', '✊': 'rebellion', '✨': 'golden-age', '👑': 'crown', '💀': 'kill' };
 const EMOJI = /[←-⇿⌀-➿⤀-⯿\u{1F000}-\u{1FAFF}️‍]/gu;
 const RULES = [
@@ -104,7 +118,10 @@ export function classify(n) {
   // (round 41) one-sentence headlines end without a full stop, as nearly
   // all of them do ("Elderley raises a town hall." stood beside "Stormstad
   // grows into a town"); a message of several sentences keeps its own
-  if (/[^.]\.$/.test(text) && !/[.!?]\s/.test(text.slice(0, -1))) text = text.slice(0, -1);
+  // (round 43: "St. Louis." and "Mt. Fuji." are one sentence too: a stop
+  // after an abbreviation or an initial is no sentence break, and a final
+  // one that ends an abbreviation, "D.C.", stays)
+  if (/[^.]\.$/.test(text) && !ABBR.test(text) && !sentenceBreak(text.slice(0, -1))) text = text.slice(0, -1);
   const t = text.toLowerCase();
   let cat = null;
   for (const [re, c, ic] of RULES) {
@@ -201,7 +218,7 @@ export class ChroniclePanel {
     );
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.syncFilterEdges()).observe(pills);
     this.list = el('div', { class: 'ws-chron__list' });
-    this.empty = el('div', { class: 'ws-empty ws-chron__empty' }, el('div', { class: 'ws-empty__art', html: uiIcon('chronicle') }), el('div', { class: 'ws-empty__title', text: 'The pages are blank' }), el('p', { class: 'ws-empty__txt', text: 'Wars, disasters and the rise of realms will be written here as they happen.' }));
+    this.empty = el('div', { class: 'ws-empty ws-chron__empty' }, el('div', { class: 'ws-empty__art', html: uiIcon('chronicle') }), (this.emptyTitle = el('div', { class: 'ws-empty__title', text: 'The pages are blank' })), (this.emptyTxt = el('p', { class: 'ws-empty__txt', text: 'Wars, disasters and the rise of realms will be written here as they happen.' })));
     this.el.append(
       el(
         'header',
@@ -379,6 +396,9 @@ export class ChroniclePanel {
     for (const e of list) frag.append(this.row(e));
     this.list.append(frag);
     this.empty.hidden = list.length > 0;
+    const all = this.filter === 'all' || !EMPTY_TITLE[this.filter];
+    this.emptyTitle.textContent = all ? 'The pages are blank' : EMPTY_TITLE[this.filter];
+    this.emptyTxt.textContent = all ? 'Wars, disasters and the rise of realms will be written here as they happen.' : this.entries.length ? 'Choose All to read the rest of the Chronicle.' : 'Wars, disasters and the rise of realms will be written here as they happen.';
     this.updateCounts();
   }
 

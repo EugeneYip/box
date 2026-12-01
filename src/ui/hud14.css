@@ -1,0 +1,147 @@
+/* Round 43 interface fixes. */
+
+/* ---- tech cards: what a closed card brought or brings reads at 12 px on
+   desktop and phones (it was 10 px; only an open card had 13 px) */
+.ws-techcard__txt small {
+  font-size: 12px;
+  line-height: 1.3;
+}
+.ws-techcard__head .ws-techcard__needs {
+  font-size: 11.5px;
+}
+/* desktop: a card whose whole list fits its line shows it all */
+.ws-techcard__more[hidden] {
+  display: none !important;
+}
+/* phones: the line drops its "Brought:" word, so the unlock itself shows */
+@media (max-width: 720px), (max-height: 500px) {
+  .ws-root.is-touch .ws-techcard__word {
+    display: none;
+  }
+}
+/* touch: the 44 px "and N more" target reaches further below the link than
+   above it, and lies over the card below (a tap just under the link fell on
+   the next card) */
+.ws-root.is-touch button.ws-techcard__more {
+  position: relative;
+  z-index: 2;
+  margin-top: -10px;
+  margin-bottom: calc(1.3em - 34px);
+  /* (its words stay on the line: the box grows downward from them) */
+  align-items: flex-start;
+  padding-top: 10px;
+  line-height: 1.3;
+}
+/* phone landscape: two wide era columns that scroll sideways (four 190 px
+   columns showed about six letters of each unlock), with a peek of the next */
+@media (max-height: 500px) {
+  .ws-root.is-touch .ws-tech__grid {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: calc((100% - 10px) * 0.46);
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    padding-bottom: 4px;
+  }
+  .ws-root.is-touch .ws-tech__col {
+    scroll-snap-align: start;
+    min-width: 0;
+  }
+  .ws-root.is-touch .ws-tech__era {
+    white-space: nowrap;
+  }
+}
+
+/* ---- 44 px targets (round 43) */
+/* World Laws on touch: the switch's own hit box is 44 x 44 (its look is
+   unchanged; a tap anywhere on the law's row toggles it too), and "More"
+   is 44 px tall, reaching into the card's padding below */
+.ws-root.is-touch .ws-lawcard .ws-switch__in {
+  inset: -11px -2px;
+}
+.ws-root.is-touch .ws-lawcard__more {
+  min-height: 44px;
+  margin: -4px 0 -10px;
+}
+/* the title screen's Help and Settings: 44 px tall, the card's layout as it was */
+.ws-title__links .ws-link {
+  min-height: 44px;
+  margin: -9.5px 0;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+/* a dialog's close button: 44 x 44 on desktop too, the header as it was */
+.ws-modal__head > .ws-iconbtn--sm {
+  width: 44px;
+  height: 44px;
+  margin: -8px -8px -8px 0;
+}
+/* New World's "Auto": a 44 px tall button round the same 26 px pill (its
+   clear top and bottom borders are part of the button, not of the pill) */
+.ws-root:not(.is-touch) .ws-civauto {
+  box-sizing: border-box;
+  height: 44px;
+  margin: -9px 0;
+  border-top: 9px solid transparent;
+  border-bottom: 9px solid transparent;
+  border-radius: 13px / 22px;
+  background-clip: padding-box;
+}
+
+/* ---- upright phones: while the world runs slower than chosen, the leaf on
+   the clock shows in amber (the "Actual speed" pill has no room there) */
+@media (max-width: 720px) {
+  .ws-clock .ws-leaf.is-slow {
+    display: grid;
+    color: #ffc46e;
+    --tint: #ffc46e;
+    background: #3a2a12;
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 196, 110, 0.7),
+      0 2px 6px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* ---- upright phones: the card's header is the badge beside its kind line,
+   name and subtitle, with the close button on the right; the edit and star
+   buttons sit at the end of the action row (the name had a row of its own
+   under the kind line's three buttons, about 45 px lost) */
+@media (max-width: 720px) {
+  .ws-insp.is-phonehead .ws-insp__head {
+    row-gap: 2px;
+  }
+  .ws-insp.is-phonehead .ws-insp__badge {
+    grid-row: 1 / span 3;
+    align-self: start;
+  }
+  .ws-insp.is-phonehead .ws-insp__kind {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: end;
+  }
+  .ws-insp.is-phonehead .ws-insp__title {
+    grid-column: 2;
+    grid-row: 2;
+    margin-top: 1px;
+  }
+  .ws-insp.is-phonehead .ws-insp__sub {
+    grid-column: 2 / -1;
+    grid-row: 3;
+    margin-top: 4px;
+  }
+  .ws-insp.is-phonehead .ws-insp__head > .ws-iconbtn {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+    align-self: start;
+    /* (its 44 px box hangs over the rows below instead of stretching them) */
+    margin: -4px -6px -18px 0;
+  }
+  .ws-insp__acticons {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    align-items: center;
+  }
+}
