@@ -53,3 +53,39 @@
     white-space: nowrap;
   }
 }
+
+/* ---- 44 px targets (round 43) */
+/* World Laws on touch: the switch's own hit box is 44 x 44 (its look is
+   unchanged; a tap anywhere on the law's row toggles it too), and "More"
+   is 44 px tall, reaching into the card's padding below */
+.ws-root.is-touch .ws-lawcard .ws-switch__in {
+  inset: -11px -2px;
+}
+.ws-root.is-touch .ws-lawcard__more {
+  min-height: 44px;
+  margin: -4px 0 -10px;
+}
+/* the title screen's Help and Settings: 44 px tall, the card's layout as it was */
+.ws-title__links .ws-link {
+  min-height: 44px;
+  margin: -9.5px 0;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+/* a dialog's close button: 44 x 44 on desktop too, the header as it was */
+.ws-modal__head > .ws-iconbtn--sm {
+  width: 44px;
+  height: 44px;
+  margin: -8px -8px -8px 0;
+}
+/* New World's "Auto": a 44 px tall button round the same 26 px pill (its
+   clear top and bottom borders are part of the button, not of the pill) */
+.ws-root:not(.is-touch) .ws-civauto {
+  box-sizing: border-box;
+  height: 44px;
+  margin: -9px 0;
+  border-top: 9px solid transparent;
+  border-bottom: 9px solid transparent;
+  border-radius: 13px / 22px;
+  background-clip: padding-box;
+}

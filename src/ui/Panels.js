@@ -522,7 +522,9 @@ export class Modals {
         : { seed: String(g.params.seed), preset: g.params.preset || 'continent', civs: clamp(g.params.civs ?? 3, 0, 12), civsSet: explicitCivs, size: isWidePreset(g.params.preset) ? g.params.size : g.world.w, earth: earthChoice(g.params.size, g.params.region)?.id || null };
     this.reopenNW = false;
     if (state.wrap == null) state.wrap = g.laws?.worldWrap !== false; // Round world (whole Earth)
-    const seedIn = el('input', { class: 'ws-input', type: 'text', inputmode: 'numeric', value: state.seed, 'aria-label': 'World seed', autofocus: true, spellcheck: 'false' });
+    // (round 43: no focus in the field on a touch device, where the phone's
+    // keyboard would rise over half the dialog as it opened)
+    const seedIn = el('input', { class: 'ws-input', type: 'text', inputmode: 'numeric', value: state.seed, 'aria-label': 'World seed', autofocus: !this.ui.root.classList.contains('is-touch'), spellcheck: 'false' });
     seedIn.addEventListener('input', () => (state.seed = seedIn.value));
     seedIn.addEventListener('keydown', (e) => e.key === 'Enter' && create());
     const dice = el('button', {
@@ -841,7 +843,7 @@ export class Modals {
         const v = g.laws?.[def.key] ?? def.default;
         let control;
         if (def.type === 'bool') {
-          const input = el('input', { type: 'checkbox', class: 'ws-switch__in', role: 'switch', 'aria-label': def.label });
+          const input = el('input', { type: 'checkbox', class: 'ws-switch__in', role: 'switch', 'aria-label': def.label, id: `ws-law-${def.key}` });
           input.checked = !!v;
           input.addEventListener('change', () => g.setLaw?.(def.key, input.checked));
           control = el('span', { class: 'ws-switch' }, input, el('span', { class: 'ws-switch__track' }, el('span', { class: 'ws-switch__knob' })));
@@ -889,7 +891,10 @@ export class Modals {
         const onState = def.type === 'bool' ? !!v : +v > 0;
         const row = el(
           def.type === 'bool' ? 'label' : 'div',
-          { class: `ws-law ws-lawcard is-${def.type}${onState ? ' is-on' : ' is-off'}${isChanged(def) ? ' is-changed' : ''}`, 'data-key': def.key },
+          // (round 43: the row is the switch's label by id, so a tap anywhere
+          // on it toggles the law; its first control, the "More" button, took
+          // the label's taps and opened the text instead)
+          { class: `ws-law ws-lawcard is-${def.type}${onState ? ' is-on' : ' is-off'}${isChanged(def) ? ' is-changed' : ''}`, 'data-key': def.key, for: def.type === 'bool' ? `ws-law-${def.key}` : null },
           el('span', { class: 'ws-lawcard__ico', html: uiIcon(lawIcon(def)) }),
           el('span', { class: 'ws-law__txt' }, el('span', { class: 'ws-row__label', text: def.label }), el('span', { class: 'ws-row__desc', text: def.description })),
           control,
