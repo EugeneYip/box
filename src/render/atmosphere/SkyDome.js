@@ -353,7 +353,14 @@ export class SkyDome {
       }
       delta += this._sunPrev.distanceTo(u.uSunDir.value) * 0.5;
     }
-    if (!force && this._envSig && (this._envTimer > 0 || delta < 0.015)) return;
+    // (round 43) a big change (the clock set from noon to night, a new age)
+    // is captured at once, after 0.3 s since the last capture rather than
+    // 1.2 s: in slow drawn frames (each counts at most 0.1 s) the land kept
+    // the old hour's sky light for a dozen frames, and a night view taken a
+    // few seconds after the clock jumped read about twice as bright as the
+    // same view a few seconds later
+    const big = delta > 0.25 && this._envTimer < 0.9;
+    if (!force && this._envSig && ((this._envTimer > 0 && !big) || delta < 0.015)) return;
     try {
       if (!this.pmrem) this.pmrem = new THREE.PMREMGenerator(renderer);
       const rt = this.pmrem.fromScene(this.envScene, 0, 0.1, 100);

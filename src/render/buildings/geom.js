@@ -50,6 +50,7 @@ export class GeoBuilder {
     this.ao = opts.ao ?? true;
     this.maxY = 0;
     this.anchors = { banners: [], chimneys: [], blades: [], boats: [], lamps: [], fires: [], hearths: [] };
+    this.heads = []; // lamp heads (glow 5) drawn so far: where pools may lie
   }
 
   // ---------------------------------------------------------------- transform
@@ -157,6 +158,7 @@ export class GeoBuilder {
       this.rotateY(o.ry);
       this.translate(-cx, 0, -cz);
     }
+    if (g === 5) this.heads.push(this.point(cx, y0 + sy / 2, cz));
     const s = o.side ?? col;
     this.quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], s, t, g, ctr, jit);
     this.quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], s, t, g, ctr, jit);
@@ -391,7 +393,58 @@ export class GeoBuilder {
     return this;
   }
 
+  // (round 43) Every light pool lies under a lamp that shows. A pool ('lamps'
+  // anchor) moves to the ground under the nearest lamp head (a glow-5 box)
+  // within reach, a little out from the wall, or further out under a lamp
+  // high on a deck or a platform; a pool with no lamp near gets a lantern post
+  // of its own, or no pool at all ({ post: false }); two pools under one lamp
+  // are one. Pools sat in front of doors whose lamps were window cells that a
+  // building might leave dark, and before town halls and markets with no
+  // lamp at all, and read as glowing stains on the grass.
+  _lampPools() {
+    const L = this.anchors.lamps;
+    if (!L.length) return;
+    const out = [],
+      used = new Set(),
+      heads = this.heads.slice();
+    for (const a of L) {
+      if (a.water) {
+        out.push(a);
+        continue;
+      }
+      let best = -1,
+        bd = 0.9 * 0.9;
+      for (let i = 0; i < heads.length; i++) {
+        const h = heads[i],
+          d = (h[0] - a.x) ** 2 + (h[2] - a.z) ** 2;
+        if (d < bd) {
+          bd = d;
+          best = i;
+        }
+      }
+      if (best >= 0) {
+        if (used.has(best)) continue;
+        used.add(best);
+        const h = heads[best],
+          d = Math.sqrt(bd),
+          off = 0.14 + 0.9 * Math.max(0, h[1] - 0.45),
+          k = d > 1e-4 ? Math.min(off, d) / d : 0;
+        out.push({ ...a, x: h[0] + (a.x - h[0]) * k, z: h[2] + (a.z - h[2]) * k });
+      } else if (a.post !== false) {
+        const m = this.m;
+        this.m = new THREE.Matrix4();
+        this.box(a.x, a.y - 0.08, a.z, 0.035, 0.62, 0.035, 0x3b3631, { jit: 0 });
+        this.box(a.x, a.y + 0.47, a.z, 0.075, 0.085, 0.075, 0xffd48a, { glow: 5, jit: 0 });
+        this.box(a.x, a.y + 0.555, a.z, 0.095, 0.02, 0.095, 0x2e2b28, { jit: 0 });
+        this.m = m;
+        out.push(a);
+      }
+    }
+    this.anchors.lamps = out;
+  }
+
   build() {
+    this._lampPools();
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.P, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.N, 3));

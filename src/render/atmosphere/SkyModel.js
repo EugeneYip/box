@@ -227,7 +227,13 @@ export class SkyModel {
     this.sunLightColor.lerp(this._tmp.setRGB(lumKey, lumKey * 1.01, lumKey * 1.06), oc * 0.7);
 
     const moonUp = smooth(-0.02, 0.15, this.moonDir.y);
-    const moonI = 0.92 * smooth(-0.04, -0.17, s) * moonUp * (1 - 0.7 * oc) * (1 - 0.2 * night);
+    // (round 43) a floor on the night's fill: moonlight 1.3 (from 0.92) and,
+    // below, the sky fill 1.6 times the night palette's. Once the sky light
+    // (the IBL capture) caught up with the clock, a town at 22:00 read at a
+    // mean brightness of about 26 at 34 tiles: building masses black and lamp
+    // pools the only thing to see. The lamps still follow the light without
+    // this fill (nightFill, Atmosphere env.light)
+    const moonI = 1.3 * smooth(-0.04, -0.17, s) * moonUp * (1 - 0.7 * oc) * (1 - 0.2 * night);
     this.moonVis = moonUp * smooth(-0.02, -0.14, s);
     this.keyIsMoon = moonI > sunI;
     if (this.keyIsMoon) {
@@ -254,6 +260,8 @@ export class SkyModel {
     this.hemiSky.copy(this._k.hemiS);
     this.hemiGround.copy(this._k.hemiG);
     this.hemiIntensity = n.hemiI * 1.3 * (1 + 0.1 * oc - 0.55 * storm - 0.12 * w.rain);
+    this.nightFill = 1 + 0.6 * this.night;
+    this.hemiIntensity *= this.nightFill;
     // golden hour: warmer, ~40% weaker sky fill so the raking sun dominates
     const gk = this.golden * (1 - oc);
     this.hemiSky.lerp(this._tmp2.setRGB(0.72, 0.56, 0.4), gk * 0.12);

@@ -196,7 +196,7 @@ export function door(g, P, x, z, w, h, col, o = {}) {
   g.box(x, 0, z + 0.012, w, h, 0.03, col, { tint: o.tint ?? 0 });
   if (o.canopy) g.box(x, h + 0.06, z + 0.1, w + 0.2, 0.03, 0.22, o.canopy);
   if (o.lamp !== false) {
-    g.box(x + w / 2 + 0.08, h * 0.8, z + 0.03, 0.04, 0.06, 0.04, MC.lamp, { glow: 1 });
+    g.box(x + w / 2 + 0.08, h * 0.8, z + 0.03, 0.04, 0.06, 0.04, MC.lamp, { glow: 5 });
     g.anchor('lamps', x, 0, z + 0.4, { r: 1 });
   }
 }
@@ -273,7 +273,7 @@ const BUILD = {
     ])
       g.box(0.25 + sx, h, -0.3 + sz, 0.03, 0.35, 0.03, P.steel);
     g.cyl(0.25, h + 0.35, -0.3, 0.16, 0.22, 10, P.steel2, {});
-    g.anchor('lamps', 0, 0, 0.9, { r: 1 });
+    g.anchor('lamps', 0, 0, 0.9, { r: 1, post: false }); // (round 43: the door's lamp lights the yard)
   },
 
   rowhouse(g, P) {
@@ -848,6 +848,7 @@ const BUILD = {
       g.rotateY(ry);
       g.box(0, 0, 1.86, 0.7, 0.36, 0.06, P.glass, { glow: 1 });
       g.box(0, 0.36, 1.92, 0.9, 0.04, 0.2, P.accent);
+      g.box(0, 0.335, 1.98, 0.42, 0.025, 0.05, MC.lamp, { glow: 5 }); // (round 43) the light under the canopy
       g.anchor('lamps', 0, 0, 2.1, { r: 1.2 });
       g.pop();
     }
