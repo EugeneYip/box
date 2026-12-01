@@ -137,8 +137,6 @@ export class WaterNav {
     this.nd = new Float32Array(n); // clearance at the node
     this.ntile = new Int32Array(n).fill(-1);
     this.edges = new Uint8Array(n);
-    // (round 43) the least clearance along each link (cell * 8 + direction)
-    this.eclr = new Float32Array(n * 8);
     this.compOf = new Int32Array(n).fill(-1);
     this.compSize = new Map();
     // A* scratch
@@ -451,11 +449,9 @@ export class WaterNav {
           if (o < 0) continue;
           if (this.ntile[o] < 0) continue;
           if (this.edges[c] & (1 << k)) continue;
-          const lc = this._losClear(this.nx[c], this.nz[c], this.nx[o], this.nz[o]);
-          if (lc < 0) continue;
+          if (!this.los(this.nx[c], this.nz[c], this.nx[o], this.nz[o], 0)) continue;
           this.edges[c] |= 1 << k;
           this.edges[o] |= 1 << ((k + 4) & 7);
-          this.eclr[c * 8 + k] = this.eclr[o * 8 + ((k + 4) & 7)] = lc;
         }
       }
   }
@@ -485,12 +481,10 @@ export class WaterNav {
           if (!hit) continue;
           const bit = 1 << k,
             back = 1 << ((k + 4) & 7);
-          const lc = ntile[c] >= 0 && ntile[o] >= 0 ? this._losClear(this.nx[c], this.nz[c], this.nx[o], this.nz[o]) : -1;
-          const on = lc >= 0;
+          const on = ntile[c] >= 0 && ntile[o] >= 0 && this.los(this.nx[c], this.nz[c], this.nx[o], this.nz[o], 0);
           if (on) {
             edges[c] |= bit;
             edges[o] |= back;
-            this.eclr[c * 8 + k] = this.eclr[o * 8 + ((k + 4) & 7)] = lc;
           } else {
             edges[c] &= ~bit;
             edges[o] &= ~back;
@@ -833,32 +827,6 @@ export class WaterNav {
     return true;
   }
 
-  // (round 43) los() for a link: -1 when land or ice lies across the line,
-  // else the least distance to the shore along it between its ends (the
-  // ends' own when it has no tiles between them)
-  _losClear(ax, az, bx, bz) {
-    const dx = this._sdx(bx - ax),
-      dz = bz - az;
-    const wrap = this.wrap;
-    const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.3));
-    const W = this.W,
-      H = this.H;
-    const h = this.world.height,
-      d = this.dist;
-    let m = Infinity;
-    for (let s = 0; s <= n; s++) {
-      const t = s / n;
-      let tx = Math.floor(ax + dx * t);
-      const tz = Math.floor(az + dz * t);
-      if (wrap && (tx < 0 || tx >= W)) tx = ((tx % W) + W) % W;
-      if (tx < 0 || tz < 0 || tx >= W || tz >= H) return -1;
-      const i = tz * W + tx;
-      if (h[i] >= SEA_LEVEL || this._frozen(i)) return -1;
-      if ((s > 0 && s < n) || n === 1) m = Math.min(m, d[i]);
-    }
-    return m;
-  }
-
   // The node a water point attaches to (direct line), or -1.
   snap(x, z) {
     const C = this.C;
@@ -1141,16 +1109,6 @@ export class WaterNav {
         let mul = 1 + 1.2 / Math.max(1, md);
         if (minClear > 0 && md < minClear && !(nearEnd(c) && nearEnd(o))) continue;
         if (big && md < 2) mul *= 3;
-        // (round 43) a ship that needs deep water keeps to links that run
-        // through it all the way, not only at their two ends: a link round a
-        // headland passed a tile off the rocks between two open nodes, and
-        // liners, battleships and cargo ships sailed much of the way in the
-        // shallows (dearer, not closed: a harbour behind a narrows is still
-        // reached)
-        if (minClear > 0) {
-          const el = this.eclr[c * 8 + k];
-          if (el < minClear && !(nearEnd(c) && nearEnd(o))) mul *= 1 + 2.5 * (minClear - el);
-        }
         const ng = G[c] + len * mul;
         if (seen[o] !== stamp || ng < G[o]) {
           seen[o] = stamp;
