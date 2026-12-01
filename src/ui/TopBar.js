@@ -225,7 +225,10 @@ export class TopBar {
     this.refreshWorld();
     this.syncSpeed();
     g.events.on('speed', () => this.syncSpeed());
-    const leaf = () => this.leafEl.classList.toggle('is-shown', !!g.settings?.powerSaver);
+    const leaf = () => {
+      this.leafEl.classList.toggle('is-shown', !!g.settings?.powerSaver);
+      this._leafTip();
+    };
     g.events.on('powersaver', leaf);
     leaf();
     g.events.on('world:regenerated', () => this.refreshWorld());
@@ -233,6 +236,12 @@ export class TopBar {
   }
 
   // Short landscape phones: the nav lives in a menu under the emblem.
+  // (round 43) the leaf's tip: power saver, or (amber, upright phones) running slowly
+  _leafTip() {
+    const slow = this.leafEl.classList.contains('is-slow');
+    const saver = !!this.game.settings?.powerSaver;
+    this.leafEl.dataset.tip = slow ? `Running slowly · ${this.effEl.textContent || 'the device cannot keep up'}${saver ? ' · Power saver on' : ' · try Power saver in Settings'}` : 'Power saver on · 30 fps';
+  }
   menuMode() {
     return matchMedia('(max-height: 500px) and (min-width: 721px)').matches;
   }
@@ -434,6 +443,12 @@ export class TopBar {
       const slow = E.ema < g.speed * 0.7;
       this.effEl.classList.toggle('is-shown', slow);
       this.cycleBtn.classList.toggle('is-slow', slow);
+      // (round 43) on an upright phone, where the "Actual speed" pill has no
+      // room, the leaf on the clock turns amber and shows while it runs slow
+      if (this.leafEl.classList.contains('is-slow') !== slow) {
+        this.leafEl.classList.toggle('is-slow', slow);
+        this._leafTip();
+      }
       this.cycleBtn.setAttribute('aria-label', slow ? 'Change speed (the world is running slower than chosen)' : 'Change speed');
       if (slow) {
         const v = E.ema < 0.1 ? null : E.ema < 9.95 ? E.ema.toFixed(1).replace(/\.0$/, '') : Math.round(E.ema);
@@ -444,6 +459,7 @@ export class TopBar {
         const runs = v == null ? 'barely moves (under 0.1×)' : `runs at about ${v}×`;
         this.effEl.dataset.tip = lower != null ? `Your device can't keep up with ${g.speed}×, so the world ${runs}. Try ${lower}×, or Power saver in Settings.` : `Your device can't keep up with ${g.speed}×, so the world ${runs}. Try Power saver in Settings.`;
         this.cycleBtn.dataset.tip = lower != null ? `Running slower than chosen · try ${lower}×` : 'Running slower than chosen · try Power saver';
+        this._leafTip();
       } else {
         // (round 29) touch screens get no key names in tips
         const tip = this.ui.root?.classList.contains('is-touch') ? 'Change speed' : 'Change speed · 1–5';
