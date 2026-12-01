@@ -220,7 +220,9 @@ export class SkyModel {
     let sunI = n.keyI;
     // overcast / storm / fog block direct sun
     // storms leave ~20% sun so racing cloud shadows can sweep the land
-    const block = Math.min(0.92, Math.pow(oc, 0.75) * (0.9 - 0.12 * storm) + w.fog * 0.45);
+    // (round 43: ~28%, so a storm by day keeps sun and shade on the land: at
+    // 30 tiles a noon storm read as a flat grey murk)
+    const block = Math.min(0.92, Math.pow(oc, 0.75) * (0.9 - 0.2 * storm) + w.fog * 0.45);
     sunI *= 1 - block;
     // desaturate the key under clouds
     const lumKey = this.sunLightColor.r * 0.3 + this.sunLightColor.g * 0.59 + this.sunLightColor.b * 0.11;
@@ -259,7 +261,14 @@ export class SkyModel {
 
     this.hemiSky.copy(this._k.hemiS);
     this.hemiGround.copy(this._k.hemiG);
-    this.hemiIntensity = n.hemiI * 1.3 * (1 + 0.1 * oc - 0.55 * storm - 0.12 * w.rain);
+    // (round 43) a storm by day takes less of the sky fill and the exposure
+    // (sd), so it reads as a dark day, not a rainy night; night storms stay
+    // as dark as before. The lamps and windows still follow the light as it
+    // was (lampK, Atmosphere env.light), so a noon storm lights some windows.
+    const sd = storm * this.daylight;
+    const hs0 = 1 + 0.1 * oc - 0.55 * storm - 0.12 * w.rain,
+      hs = hs0 + 0.2 * sd;
+    this.hemiIntensity = n.hemiI * 1.3 * hs;
     this.nightFill = 1 + 0.6 * this.night;
     this.hemiIntensity *= this.nightFill;
     // golden hour: warmer, ~40% weaker sky fill so the raking sun dominates
@@ -278,7 +287,8 @@ export class SkyModel {
     }
     this._wint = wint;
 
-    this.exposure = n.exp * (1 - 0.3 * storm) * (1 - 0.14 * night * this.night);
+    this.exposure = n.exp * (1 - 0.3 * storm + 0.12 * sd) * (1 - 0.14 * night * this.night);
+    this.lampK = this.nightFill * (hs / Math.max(0.2, hs0)) * ((1 - 0.3 * storm + 0.12 * sd) / (1 - 0.3 * storm));
 
     // ---- visible discs -----------------------------------------------
     this.sunVis = smooth(-0.03, 0.02, s) * (1 - smooth(0.25, 0.75, oc + w.fog * 0.6));
@@ -309,7 +319,7 @@ export class SkyModel {
     if (this._wint) this.shadowTint.multiplyScalar(1 - 0.6 * this._wint); // winter whites stay neutral
     this.saturation = (1.06 + 0.06 * g) * (1 - 0.3 * nt) * (1 - 0.16 * oc - 0.08 * storm) * (1 - 0.1 * w.fog);
     this.vibrance = 0.16 * (1 - 0.5 * oc);
-    this.contrast = 1.06 + 0.04 * g - 0.03 * w.fog + 0.04 * storm;
+    this.contrast = 1.06 + 0.04 * g - 0.03 * w.fog + 0.04 * storm + 0.06 * sd; // (round 43: + sd)
     this.zenithN.copy(this.zenith);
     this.horizonN.copy(this.horizon);
     this.ageMid.set(0, 0, 0);
