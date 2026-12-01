@@ -24,6 +24,7 @@ const PLANT = PROP.plant ?? 1;
 // built one each)
 const CHUNK = 16;
 const MAX_DIST = 80; // camera distance beyond which ground cover is off
+const FIRST_FILL_MS = 6; // (round 43) the first fill's slice of a frame (update)
 const TAU = Math.PI * 2;
 
 // ---------------------------------------------------------------------------
@@ -668,12 +669,16 @@ export class GroundCover {
     if (want.length) {
       want.sort((a, b) => a[0] - b[0]);
       const t0 = performance.now();
-      const firstFill = !this._filled;
+      // (round 43) the first fill has a budget too, a larger one, nearest
+      // chunks first: the camera often first comes in close long after the
+      // start (zoomed out over a fast-forward, then onto a town), and the
+      // whole close view's grass was built in that one frame (36 ms)
+      const budget = this._filled ? 2 : FIRST_FILL_MS; // (round 41: 2 ms, from 3)
       for (const [dd, c] of want) {
         this.buildChunk(c);
         c.state = c.count && this._frustum.intersectsSphere(c.sphere) ? (dd > near ? 2 : 1) : 0;
         changed = true;
-        if (!firstFill && performance.now() - t0 > 2) break; // (round 41: 2 ms, from 3)
+        if (performance.now() - t0 > budget) break;
       }
       this._filled = true;
     }
