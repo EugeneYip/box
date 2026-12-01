@@ -793,7 +793,14 @@ export class Clouds {
     }
 
     // ---- storm scud layer ------------------------------------------------
-    const storm = Math.max(weather.storm, weather.rain * 0.35);
+    // (round 45) the deck is kept below the lens, so at close and mid zoom it
+    // lay as a translucent sheet over the whole view wherever it drifted
+    // (brown in a warm age): a storm at 12 tiles fell from a luminance spread
+    // of 31 to 17, a flat murk with no shade, and at 30 tiles it read as a
+    // milky fog. It now thins to a few faint racing wisps there and keeps its
+    // full drama from about 80 tiles out.
+    const zoomK = 0.1 + 0.9 * ss(camDist, 38, 85);
+    const storm = Math.max(weather.storm, weather.rain * 0.35) * zoomK;
     this.scud.visible = storm > 0.02;
     if (this.scud.visible) {
       const t = rig.target;
