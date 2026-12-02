@@ -1137,10 +1137,11 @@ export class Vegetation {
     if (ht && u.uHeightTex.value !== ht) (u.uHeightTex.value = ht), (u.uHasHeight.value = 1);
     const glowGoal = g.laws?.fungiGlow === false ? 0 : 1;
     u.uFungiGlow.value += (glowGoal - u.uFungiGlow.value) * Math.min(1, dt * 2);
-    this.glowGroup.visible = u.uFungiGlow.value > 0.01 && (g.env.daylight ?? 1) < 0.8;
+    this.glowGroup.visible = u.uFungiGlow.value > 0.01 && (g.env.sunDay ?? g.env.daylight ?? 1) < 0.8;
     if (g.env.sunDir) u.uSunDir.value.copy(g.env.sunDir);
     if (g.env.sunColor) u.uSunColor.value.copy(g.env.sunColor);
     u.uDaylight.value = g.env.daylight ?? 1;
+    u.uGlowDay.value = g.env.sunDay ?? u.uDaylight.value;
     const cs = g.env.cloudShadow;
     if (cs && cs.texture && cs.params) {
       u.uCloudTex.value = cs.texture;
