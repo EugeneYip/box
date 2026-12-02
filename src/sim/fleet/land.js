@@ -4,7 +4,7 @@ import { BUILDING_TYPES } from '../civ/catalog.js';
 import { USE } from '../civ/util.js';
 import { SERVICE_KINDS } from './kinds.js';
 import { BUILDING, VEHICLE } from '../../core/scale.js';
-import { RH, roadHwFrame } from '../civ/modern.js';
+import { RH, roadHwFrame, hwPoint } from '../civ/modern.js';
 
 // Land vehicles (mixed into Fleet): ox carts that pool a realm's goods along
 // its roads (The Wheel), trade caravans between realms at peace (Banking),
@@ -90,11 +90,13 @@ export const land = {
   // long one, one by night), from a street by one town's square out along
   // the highway's right-hand lanes to a street by the other's, where it
   // ends its trip. They have a limit of their own, outside the land limit
-  // (round 44: no vehicle ever drove on a highway).
+  // (round 44: no vehicle ever drove on a highway). The highways beside the
+  // rail lines carry them too, where a run is long enough (_railHwRuns).
   _scheduleHighways(k) {
     const civ = this.game.civ;
-    const L = civ?.roadHighways?.(k.id);
-    if (!L?.length || !this.hasTech(k.id, 'combustion')) return;
+    if (!civ || !this.hasTech(k.id, 'combustion')) return;
+    const L = [...(civ.roadHighways?.(k.id) || []), ...this._railHwRuns(k)];
+    if (!L.length) return;
     const on = new Map();
     let all = 0;
     for (const v of this.list) {
@@ -111,6 +113,52 @@ export const land = {
       if ((on.get(h.id) || 0) >= room || this.rng() < 0.3) continue;
       if (this.requestHighwayTrip({ kingdom: k.id, hw: h, reverse: this.rng() < 0.5 })) all++;
     }
+  },
+  // The runs of highway beside realm k's rail lines (a deck at every point,
+  // RH.MIN tiles or more) as highways to drive: their centre lines, and the
+  // realm's towns nearest each end (none where both ends are one town's)
+  _railHwRuns(k) {
+    const civ = this.game.civ;
+    const out = [];
+    const segs = civ.railSegs?.() || [];
+    const towns = k.villages.map((id) => civ.villages[id]).filter((v) => v?.alive);
+    if (towns.length < 2) return out;
+    const near = (x, z) => {
+      let b = null,
+        bd = 26 * 26;
+      for (const v of towns) {
+        const d = (v.cx - x) ** 2 + (v.cz - z) ** 2;
+        if (d < bd) (bd = d), (b = v);
+      }
+      return b;
+    };
+    for (const s of segs) {
+      if (s.kingdom !== k.id || !s.hw || !s.hy) continue;
+      const P = s.pts,
+        n = P.length >> 1;
+      for (let i = 0; i < n; ) {
+        if (!(s.hw[i] && Number.isFinite(s.hy[i]))) {
+          i++;
+          continue;
+        }
+        const Q = [];
+        let j = i,
+          len = 0;
+        while (j < n && s.hw[j] && Number.isFinite(s.hy[j])) {
+          const [x, z] = hwPoint(P, j);
+          if (Q.length) len += Math.hypot(x - Q[Q.length - 2], z - Q[Q.length - 1]);
+          Q.push(x, z);
+          j++;
+        }
+        if (len >= RH.MIN) {
+          const A = near(Q[0], Q[1]),
+            B = near(Q[Q.length - 2], Q[Q.length - 1]);
+          if (A && B && A !== B) out.push({ id: 'r' + Math.round(Q[0] * 4) + ':' + Math.round(Q[1] * 4), kingdom: k.id, a: A.id, b: B.id, pts: Float32Array.from(Q), len, rail: true });
+        }
+        i = j;
+      }
+    }
+    return out;
   },
   requestHighwayTrip(o = {}) {
     const civ = this.game.civ;
