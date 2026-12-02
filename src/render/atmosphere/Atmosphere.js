@@ -381,7 +381,12 @@ export class Atmosphere {
     }
     const bolts = this.lightning.update(dt, camera, rig.cur.dist);
     const boltFlash = bolts.flash;
-    if (bolts.strokes > 0 && bolts.strokeW > 0.01) game.pipeline?.flash?.(0xc4ceff, 0.05 * bolts.strokeW);
+    // (round 45) by day the daylight under the deck drowns much of a flash:
+    // it lights the land at under half its night strength (a bolt at 30
+    // tiles by day whitened the whole view into a milky veil)
+    const dayFl = 1 - 0.55 * M.daylight;
+    this._dayFl = dayFl;
+    if (bolts.strokes > 0 && bolts.strokeW > 0.01) game.pipeline?.flash?.(0xc4ceff, 0.05 * bolts.strokeW * dayFl);
     // (round 33) every flash runs on real time, so none outlasts its strobe
     // however far apart the drawn frames come
     this._myFlash = this._sheet.peak * flashEnv(now - this._sheet.t0);
@@ -389,7 +394,7 @@ export class Atmosphere {
     // merged through flashAt, capped by zoom
     if (env.lightning > this._lastFlash + 1e-4) this.flashAt(env.lightning);
     this._extFlash = this._ext.peak * flashEnv(now - this._ext.t0);
-    const flash = Math.min(1, Math.max(boltFlash, this._myFlash, this._extFlash));
+    const flash = Math.min(1, Math.max(boltFlash, this._myFlash, this._extFlash)) * dayFl;
     env.lightning = flash;
     this._lastFlash = flash;
 
@@ -407,7 +412,7 @@ export class Atmosphere {
       const D = rig.cur.dist;
       this.strikeLight.distance = 34 + D * 0.4;
       this.strikeLight.position.y = (b ? b.y : 0) + 6 + D * 0.06;
-      this.strikeLight.intensity = br * (110 + D * 4);
+      this.strikeLight.intensity = br * (110 + D * 4) * this._dayFl;
     }
     this.fitShadow(camera, M.keyDir);
     game.scene.environmentIntensity = (0.62 + 0.12 * mix.overcast + 0.1 * W.wetness) * (1 - 0.35 * mix.storm);

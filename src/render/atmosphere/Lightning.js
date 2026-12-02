@@ -323,6 +323,9 @@ export class Lightning {
       }
     };
     let ii = 0;
+    // (round 45) by day the impact's starburst glows at half strength: under a
+    // storm deck by day it read as a white glare blob on the land at 30 tiles
+    const impK = 1 - 0.5 * (this.atm.model?.daylight ?? 0);
     for (const b of this.bolts) {
       const flashB = this.brightness(b);
       flash = Math.max(flash, this.flashBrightness(b) * (b.screenW ?? 1));
@@ -340,7 +343,7 @@ export class Lightning {
         this.impArr[ii * 4 + 1] = b.y + 0.15;
         this.impArr[ii * 4 + 2] = b.z;
         this.impArr[ii * 4 + 3] = 2.2 + camDist * 0.07;
-        this.valArr[ii * 2] = Math.max(br, 0.5 * (1 - life));
+        this.valArr[ii * 2] = Math.max(br, 0.5 * (1 - life)) * impK;
         this.valArr[ii * 2 + 1] = life;
         ii++;
       }
