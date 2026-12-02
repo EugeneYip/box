@@ -4,6 +4,7 @@ import { BUILDING_TYPES } from '../civ/catalog.js';
 import { USE } from '../civ/util.js';
 import { SERVICE_KINDS } from './kinds.js';
 import { BUILDING, VEHICLE } from '../../core/scale.js';
+import { RH, roadHwFrame } from '../civ/modern.js';
 
 // Land vehicles (mixed into Fleet): ox carts that pool a realm's goods along
 // its roads (The Wheel), trade caravans between realms at peace (Banking),
@@ -80,6 +81,144 @@ export const land = {
     this.setPath(v, path);
     this.totals.caravans++;
     return v;
+  },
+
+  // ------------------------------------------------------------------ highways
+  // (round 45) The highways between towns (Civ modern.js _roadHwG) carry
+  // cars and trucks between their two towns: every few seconds a realm
+  // sends one onto each highway with room on it (two at a time, three on a
+  // long one, one by night), from a street by one town's square out along
+  // the highway's right-hand lanes to a street by the other's, where it
+  // ends its trip. They have a limit of their own, outside the land limit
+  // (round 44: no vehicle ever drove on a highway).
+  _scheduleHighways(k) {
+    const civ = this.game.civ;
+    const L = civ?.roadHighways?.(k.id);
+    if (!L?.length || !this.hasTech(k.id, 'combustion')) return;
+    const on = new Map();
+    let all = 0;
+    for (const v of this.list) {
+      if (!v.alive || v.hwTrip == null) continue;
+      all++;
+      on.set(v.hwTrip, (on.get(v.hwTrip) || 0) + 1);
+    }
+    const capAll = Math.max(6, Math.round((this.budget.land || 40) * 0.35));
+    const hr = this.game.time.hour ?? 12;
+    const night = hr < 5 || hr >= 23;
+    for (const h of L) {
+      if (all >= capAll) return;
+      const room = night ? 1 : h.len > 26 ? 3 : 2;
+      if ((on.get(h.id) || 0) >= room || this.rng() < 0.3) continue;
+      if (this.requestHighwayTrip({ kingdom: k.id, hw: h, reverse: this.rng() < 0.5 })) all++;
+    }
+  },
+  requestHighwayTrip(o = {}) {
+    const civ = this.game.civ;
+    const h = o.hw;
+    if (!h || !civ) return null;
+    const A = civ.villages[o.reverse ? h.b : h.a],
+      B = civ.villages[o.reverse ? h.a : h.b];
+    if (!A?.alive || !B?.alive) return null;
+    const truck = this.rng() < 0.4;
+    const lane = truck ? RH.OUTER : this.rng() < 0.6 ? RH.INNER : RH.OUTER;
+    const path = this._hwTripPath(h, A, B, !!o.reverse, lane);
+    if (!path) return null;
+    const v = this.spawn('oxcart', o.kingdom ?? A.kingdom, path[0], path[1], { home: A.id, state: 'move', heading: Math.atan2(path[3] - path[1], path[2] - path[0]), model: truck ? 'truck' : 'car' });
+    if (!v) return null;
+    v.hwTrip = h.id;
+    if (truck) v.anim.cargoType = 2;
+    v.mission = { type: 'drive', phase: 'out', from: A.id, to: B.id, highway: true };
+    v.voyage = { from: A.id, to: B.id, fromName: A.name, toName: B.name };
+    this.setPath(v, path);
+    this.totals.hwTrips = (this.totals.hwTrips || 0) + 1;
+    return v;
+  },
+  // The way from a street by A's square along highway h (run backwards when
+  // rev) to a street by B's: the streets tile by tile, the highway along
+  // its lane (lane tiles right of its centre line; nearer the centre where
+  // it narrows at its ends)
+  _hwTripPath(h, A, B, rev, lane) {
+    const civ = this.game.civ;
+    const w = this.world;
+    const W = w.w;
+    const lp = this._hwLanePts(h, rev, lane, 0, (h.pts.length >> 1) - 1);
+    if (!lp) return null;
+    const P = h.pts,
+      n = P.length >> 1;
+    const e0 = rev ? n - 1 : 0,
+      e1 = rev ? 0 : n - 1;
+    const t0 = Math.floor(P[e0 * 2 + 1]) * W + Math.floor(P[e0 * 2]),
+      t1 = Math.floor(P[e1 * 2 + 1]) * W + Math.floor(P[e1 * 2]);
+    const use = civ.use;
+    const sq = civ.keepClear;
+    const streets = (i) => (use[i] === USE.ROAD && !(sq && sq[i]) ? 1 : Infinity);
+    // (a short way through each town's streets, or none: the trip starts or ends at the highway's end)
+    const leg = (a, b) => {
+      if (a === b) return [];
+      const q = civPath(w, a % W, (a / W) | 0, b % W, (b / W) | 0, streets, 900, 1);
+      return q && q[q.length - 1] === b ? q : null;
+    };
+    const [ax, az] = this._depot(A, B),
+      [bx, bz] = this._depot(B, A);
+    const sa = w.inBounds(ax, az) ? az * W + ax : t0,
+      sb = w.inBounds(bx, bz) ? bz * W + bx : t1;
+    const inA = leg(sa, t0);
+    const outB = leg(t1, sb);
+    const out = [];
+    if (inA && inA.length) {
+      out.push((sa % W) + 0.5, ((sa / W) | 0) + 0.5);
+      for (let k = 0; k + 1 < inA.length; k++) out.push((inA[k] % W) + 0.5, ((inA[k] / W) | 0) + 0.5);
+    }
+    for (const v of lp) out.push(v);
+    if (outB) for (const i of outB) out.push((i % W) + 0.5, ((i / W) | 0) + 0.5);
+    return out.length >= 4 ? out : null;
+  },
+  // Highway h's lane points from centre point i0 to i1 (in its order, or
+  // reversed when rev), lane to the right of the way driven
+  _hwLanePts(h, rev, lane, i0, i1) {
+    const F = roadHwFrame(h);
+    const P = h.pts;
+    const out = [];
+    const s = rev ? -1 : 1;
+    const a = rev ? Math.max(i0, i1) : Math.min(i0, i1),
+      b = rev ? Math.min(i0, i1) : Math.max(i0, i1);
+    for (let i = a; rev ? i >= b : i <= b; i += s) {
+      // (the frame's normal is to the right of the highway's own way, the
+      // side the street cars keep to: a car driving it backwards keeps the other side)
+      const o = s * lane * F.wf[i] * F.M[i];
+      out.push(P[i * 2] + F.Nx[i] * o, P[i * 2 + 1] + F.Nz[i] * o);
+    }
+    return out.length >= 4 ? out : null;
+  },
+  // A truck's route (tiles q after start) as points, its stretches along a
+  // highway between towns (three tiles or more of its road) along the
+  // highway's right-hand outer lane; null when it runs on none
+  _hwSplice(start, q) {
+    const civ = this.game.civ;
+    if (!civ?.roadHwAt || !civ.roadHw?.length) return null;
+    const W = this.world.w;
+    const T = [start, ...q];
+    const out = [];
+    let any = false;
+    for (let k = 0; k < T.length; ) {
+      const a = civ.roadHwAt(T[k]);
+      let j = k;
+      if (a) while (j + 1 < T.length && civ.roadHwAt(T[j + 1])?.h === a.h) j++;
+      if (a && j - k >= 2) {
+        const b = civ.roadHwAt(T[j]);
+        const rev = b.i < a.i;
+        const lp = this._hwLanePts(a.h, rev, RH.OUTER, a.i, b.i);
+        if (lp) {
+          for (const v of lp) out.push(v);
+          any = true;
+          k = j + 1;
+          continue;
+        }
+      }
+      out.push((T[k] % W) + 0.5, ((T[k] / W) | 0) + 0.5);
+      k++;
+    }
+    return any ? out : null;
   },
 
   // How much further apart towns lie than on a Medium map (1 there; Civ
@@ -251,8 +390,12 @@ export const land = {
     if (!p && !motor && Math.hypot(gx - sx, gy - sy) < maxNodes / 60) p = civPath(w, sx, sy, gx, gy, country, maxNodes, 0.75);
     let path = null;
     if (p && p.length > 3 && reaches(p)) {
-      path = [sx + 0.5, sy + 0.5];
-      for (const i of p) path.push((i % w.w) + 0.5, ((i / w.w) | 0) + 0.5);
+      // (round 45) a stretch along a highway between towns follows its lanes
+      path = motor ? this._hwSplice(sy * w.w + sx, p) : null;
+      if (!path) {
+        path = [sx + 0.5, sy + 0.5];
+        for (const i of p) path.push((i % w.w) + 0.5, ((i / w.w) | 0) + 0.5);
+      }
       // (a street route is followed tile by tile: rounding its corners cut
       // them across the lawns; a country track is still smoothed)
       if (!motor) path = chaikin(path);
@@ -312,6 +455,11 @@ export const land = {
     if (this.auto.carts && this.hasTech(kid, 'wheel') && k.villages.length >= 2 && now - t.cart > 9) {
       t.cart = now;
       if (this.count(kid, 'oxcart') < this.cap(kid, 'oxcart') && this.landRoom(this.cartModel(kid) || 'oxcart')) this._sendCart(k);
+    }
+    // (round 45) cars and trucks between the towns of a highway, on it
+    if (now - (t.hwTrip ?? -1e9) > 3) {
+      t.hwTrip = now;
+      this._scheduleHighways(k);
     }
     // caravans to a neighbour at peace
     if (this.auto.caravans && this.hasTech(kid, 'banking') && now - t.caravan > 24) {

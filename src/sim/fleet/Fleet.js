@@ -424,7 +424,7 @@ export class Fleet {
     const t = (this._lt = c || {});
     t.ver = this.version;
     t.tick = this._gwTick;
-    t.all = t.rail = t.aid = t.transit = t.other = t.tractor = t.town = 0;
+    t.all = t.rail = t.aid = t.transit = t.other = t.tractor = t.town = t.hw = 0;
     for (const v of this.list) {
       if (!v.alive || v.cls !== 'land' || v.parkAt != null) continue;
       // tractors work their own town's fields and stay by them: they have a
@@ -438,6 +438,12 @@ export class Fleet {
       // its streets, with a limit of their own (town.js)
       if (v.town != null) {
         t.town = (t.town || 0) + 1;
+        continue;
+      }
+      // (round 45) a car or truck on a trip along a highway between towns
+      // (land.js _scheduleHighways), with a limit of its own
+      if (v.hwTrip != null) {
+        t.hw = (t.hw || 0) + 1;
         continue;
       }
       t.all++;
