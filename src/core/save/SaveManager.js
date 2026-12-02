@@ -1,6 +1,6 @@
 import { capture, open } from './snapshot.js';
 import { FORMAT, readSummary, SaveError } from './format.js';
-import { SLOTS, listSlots, getMeta, putSlot, getSlotBytes, deleteSlot, latestSlot } from './storage.js';
+import { SLOTS, listSlots, getMeta, putSlot, getSlotBytes, deleteSlot, latestSlot, patchMeta } from './storage.js';
 
 // Saving and loading (round 45): game.saves.
 //
@@ -82,7 +82,8 @@ export class SaveManager {
     this.lastStats = null;
     this.playMs = 0;
     this._savedT = game.time.total; // game time of the last save (or the load)
-    this._thumb = null;
+    this._thumb = null; // the last picture taken
+    this._thumbWait = [];
     this.log = [];
     let last = performance.now();
     // the autosave clock counts real play only
@@ -139,21 +140,24 @@ export class SaveManager {
   }
 
   // A small picture of the view, taken right after a frame is drawn (the
-  // canvas keeps no picture between frames). null when no frame comes soon.
-  grabThumb(timeout = 2500) {
+  // canvas keeps no picture between frames). -> a data URL, or null when no
+  // frame is drawn within `timeout` ms (a hidden page, a slow software GPU).
+  grabThumb(timeout = 4000) {
     const g = this.game;
     const canvas = g.pipeline?.renderer?.domElement;
-    if (!canvas || document.visibilityState === 'hidden' || window.__hold) return Promise.resolve(this._thumb);
+    if (!canvas || document.visibilityState === 'hidden' || window.__hold) return Promise.resolve(null);
     return new Promise((resolve) => {
-      let done = false;
-      const finish = (v) => {
-        if (done) return;
-        done = true;
-        if (g._afterRender === grab) g._afterRender = null;
-        if (v) this._thumb = v;
-        resolve(v || this._thumb);
-      };
-      const grab = () => {
+      const w = { resolve, t: 0 };
+      w.t = setTimeout(() => {
+        this._thumbWait = this._thumbWait.filter((x) => x !== w);
+        resolve(null);
+      }, timeout);
+      this._thumbWait.push(w);
+      // one picture for everyone waiting, after the next drawn frame
+      g._afterRender = () => {
+        const all = this._thumbWait.splice(0);
+        if (!all.length) return; // (every one gave up waiting)
+        let v = null;
         try {
           const c = document.createElement('canvas');
           c.width = THUMB_W;
@@ -169,13 +173,13 @@ export class SaveManager {
             sw = (H * 16) / 9;
           }
           x.drawImage(canvas, (W - sw) / 2, (H - sh) / 2, sw, sh, 0, 0, THUMB_W, THUMB_H);
-          finish(c.toDataURL('image/jpeg', 0.72));
+          v = c.toDataURL('image/jpeg', 0.72);
+          this._thumb = v;
         } catch {
-          finish(null);
+          v = null;
         }
+        for (const x of all) clearTimeout(x.t), x.resolve(v);
       };
-      g._afterRender = grab;
-      setTimeout(() => finish(null), timeout);
     });
   }
 
@@ -191,7 +195,9 @@ export class SaveManager {
     if (visible && !quiet) busyT = setTimeout(() => this.toast(auto ? 'Autosaving…' : 'Saving…', 60000), BUSY_MS);
     g.events.emit('save:busy', { on: true, slot });
     try {
-      const thumb = auto === 'hidden' ? this._thumb : await this.grabThumb();
+      // (a hidden page draws nothing: the last picture taken stands in)
+      const fresh = auto === 'hidden' ? null : await this.grabThumb();
+      const thumb = fresh || this._thumb;
       // the world holds still while it is written down
       g.saveHold = true;
       // slices of SLICE_MS with a frame between (a hidden page draws
@@ -204,6 +210,9 @@ export class SaveManager {
       });
       g.saveHold = false;
       await putSlot(slot, r.summary, r.blob);
+      // no frame was drawn in time for the picture (a slow software-drawn
+      // view): the card gets the next one drawn
+      if (!fresh && auto !== 'hidden') this.lateThumb(slot, r.summary.savedAt);
       this._savedT = g.time.total;
       if (slot === 'auto') this.playMs = 0;
       if (!auto) {
@@ -227,6 +236,13 @@ export class SaveManager {
       this.busy = false;
       g.events.emit('save:busy', { on: false, slot });
     }
+  }
+
+  lateThumb(slot, savedAt) {
+    this.grabThumb(30000)
+      .then((t) => t && patchMeta(slot, savedAt, { thumb: t }))
+      .then((ok) => ok && this.game.events.emit('save:thumb', { slot }))
+      .catch(() => {});
   }
 
   slots() {

@@ -179,7 +179,8 @@ export function savePanel(ui) {
     const first = list.querySelector('.ws-slot__acts button:not([disabled])');
     if (first && body.isConnected && !body.contains(document.activeElement)) first.focus({ preventScroll: true });
   });
-  const off = g.events.on('save:done', () => body.isConnected && !busySlot && refresh());
+  const offs = ['save:done', 'save:thumb'].map((n) => g.events.on(n, () => body.isConnected && !busySlot && refresh()));
+  const off = () => offs.forEach((f) => f?.());
 
   const body = el(
     'div',
@@ -190,32 +191,39 @@ export function savePanel(ui) {
     file,
   );
 
-  // keyboard: Tab stays inside the dialog (Escape closes it: UI.onKeyCapture)
-  requestAnimationFrame(() => {
+  // keyboard: Tab stays inside the dialog (Escape closes it: UI.onKeyCapture).
+  // Set up as soon as the dialog is on the page (a microtask: animation
+  // frames can be seconds apart on a software-drawn view), on the window, so
+  // a Tab from outside the dialog comes back into it too.
+  queueMicrotask(() => {
     const dlg = body.closest('.ws-modal');
-    if (!dlg) return;
+    if (!dlg) return off();
     dlg.classList.add('ws-modal--saves');
-    dlg.addEventListener('keydown', (e) => {
-      if (e.key !== 'Tab') return;
+    const trap = (e) => {
+      if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!dlg.isConnected) return stop();
       const f = [...dlg.querySelectorAll('button, [href], input:not([type="file"]), select, textarea, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && x.offsetParent !== null);
       if (!f.length) return;
       const a = f[0],
         z = f[f.length - 1];
-      if (e.shiftKey && (document.activeElement === a || !dlg.contains(document.activeElement))) {
+      const at = document.activeElement;
+      const inside = dlg.contains(at);
+      if (e.shiftKey && (at === a || !inside)) {
         e.preventDefault();
         z.focus();
-      } else if (!e.shiftKey && (document.activeElement === z || !dlg.contains(document.activeElement))) {
+      } else if (!e.shiftKey && (at === z || !inside)) {
         e.preventDefault();
         a.focus();
       }
-    });
+    };
+    addEventListener('keydown', trap, true);
     // stop listening once the dialog is gone
-    const mo = new MutationObserver(() => {
-      if (!dlg.isConnected) {
-        off();
-        mo.disconnect();
-      }
-    });
+    const mo = new MutationObserver(() => !dlg.isConnected && stop());
+    const stop = () => {
+      removeEventListener('keydown', trap, true);
+      mo.disconnect();
+      off();
+    };
     if (dlg.parentNode) mo.observe(dlg.parentNode, { childList: true });
   });
 

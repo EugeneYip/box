@@ -108,3 +108,18 @@ export async function latestSlot() {
   for (const id of SLOTS) if (all[id] && (!best || (all[id].savedAt || 0) > (best.savedAt || 0))) best = all[id];
   return best;
 }
+
+// Add fields to a slot's summary (a picture taken just after the save),
+// only while the slot still holds that save.
+export async function patchMeta(id, savedAt, fields) {
+  let done = false;
+  await tx(['meta'], 'readwrite', (t) => {
+    const s = t.objectStore('meta');
+    req(s.get(id)).then((m) => {
+      if (!m || m.savedAt !== savedAt) return;
+      s.put({ ...m, ...fields }, id);
+      done = true;
+    });
+  });
+  return done;
+}
