@@ -388,27 +388,46 @@ export class SkyModel {
     if (L) {
       const mk = Math.min(1, Math.max(0, age.mapK || 0));
       const s = 1 - 0.65 * mk;
-      const f = Math.min(s, 0.45 - 0.1 * mk),
-        fs = Math.min(s, 0.6);
+      // (round 45) In a storm the age's colour cast gives way to the storm's
+      // slate greys (a hint stays), its sky and haze colours are taken at the
+      // storm sky's own brightness, and its extra haze thins: an Embers
+      // storm laid a bright orange-brown horizon over the slate (the haze,
+      // the mist, the sky light on the walls) and read as a sepia murk.
+      const st = this._storm || 0;
+      const sc = 1 - 0.72 * st;
+      const f = Math.min(s, 0.45 - 0.1 * mk) * sc,
+        fs = Math.min(s, 0.6) * (1 - 0.5 * st);
       const dayK = 0.18 + 0.82 * this.daylight;
       // after dusk the age tint gives way to the night palette: a warm or
       // sickly age must not paint the night sky maroon or olive
-      const skyK = (0.12 + 0.88 * this.daylight) * s;
+      const skyK = (0.12 + 0.88 * this.daylight) * s * sc;
       const t = this._tmp;
-      if (L.zen.k > 0.001) this.zenith.lerp(t.copy(L.zen.c).multiplyScalar(dayK), L.zen.k * skyK);
+      const lumC = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+      // the age's colour for a sky colour `cur`: at the clear day's
+      // brightness, or (storm) at the brightness of the storm sky itself
+      const tint = (c, cur) => {
+        t.copy(c).multiplyScalar(dayK);
+        const lt = lumC(t);
+        if (st > 0 && lt > 1e-5) t.multiplyScalar(1 + (lumC(cur) / lt - 1) * st);
+        return t;
+      };
+      if (L.zen.k > 0.001) this.zenith.lerp(tint(L.zen.c, this.zenith), L.zen.k * skyK);
       if (L.hor.k > 0.001) {
-        this.horizon.lerp(t.copy(L.hor.c).multiplyScalar(dayK), L.hor.k * skyK);
+        this.horizon.lerp(tint(L.hor.c, this.horizon), L.hor.k * skyK);
         this.glow.multiplyScalar(1 - 0.35 * L.hor.k * s);
       }
       if (L.haze.k > 0.001) {
-        this.groundHaze.lerp(t.copy(L.haze.c).multiplyScalar(dayK), L.haze.k * skyK);
-        this.mistColor.lerp(t.copy(L.haze.c).multiplyScalar(dayK), L.haze.k * skyK);
+        this.groundHaze.lerp(tint(L.haze.c, this.groundHaze), L.haze.k * skyK);
+        this.mistColor.lerp(tint(L.haze.c, this.mistColor), L.haze.k * skyK);
       }
       if (L.hemi.k > 0.001) this.hemiSky.lerp(L.hemi.c, L.hemi.k * f);
       const key = this.ageKey.setRGB(1, 1, 1).lerp(L.key, f);
       this.sunLightColor.multiply(key);
       this.keyColor.multiply(key);
-      const ease = (v) => 1 + (v - 1) * s;
+      // (round 45) a dark age's dimmer light, sky fill and exposure take half
+      // as much off a storm by day, so the two together never make a night
+      const sdk = this._sdk || 0;
+      const ease = (v) => 1 + (v - 1) * s * (v < 1 ? 1 - 0.5 * sdk : 1);
       const keyI = ease(L.keyI),
         hemiI = ease(L.hemiI),
         exp = ease(L.exp);
@@ -422,8 +441,8 @@ export class SkyModel {
       this.contrast += L.con * fs;
       this.ageMid.copy(L.mid).multiplyScalar(f);
       this.ageShd.copy(L.shd).multiplyScalar(f);
-      this.ageHazeD = L.hazeD * s;
-      this.ageVig = L.vig * s;
+      this.ageHazeD = L.hazeD * s * (1 - 0.75 * st);
+      this.ageVig = L.vig * s * sc;
       this.ageVigC = L.vigC;
       this.cloudLit.copy(this.keyColor).multiplyScalar(this.keyIntensity * 0.36);
       this.cloudShade.copy(this.hemiSky).multiplyScalar(this.hemiIntensity * 0.5);
