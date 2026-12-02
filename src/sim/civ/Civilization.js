@@ -904,7 +904,7 @@ export class Civilization {
   // queue and one runs a tick, at most a few ticks late, as often as before.
   _realmJob(type, k) {
     const q = this._jobQ || (this._jobQ = []);
-    if (globalThis.__realmJobsOff) return type === 'rail' ? this._surveyRail(k) : this._powerGrid(k);
+    if (globalThis.__realmJobsOff) return type === 'rail' ? this._surveyRail(k) : type === 'hw' ? this._roadHw(k) : this._powerGrid(k);
     for (const j of q) if (j.type === type && j.k === k.id) return;
     q.push({ type, k: k.id });
   }
@@ -932,8 +932,10 @@ export class Civilization {
       if (!this._jobQ?.length || (!first && (whole || performance.now() - t0 >= budget))) return;
       const j = this._jobQ.shift();
       const k = this.kingdoms[j.k];
-      if (!k?.alive || !k.villages?.length || !k.techs?.has(j.type === 'rail' ? 'railways' : 'electricity')) continue;
+      // (round 45: 'hw', a realm's highway between two of its towns, modern.js _roadHwG)
+      if (!k?.alive || !k.villages?.length || (j.type !== 'hw' && !k.techs?.has(j.type === 'rail' ? 'railways' : 'electricity'))) continue;
       if (j.type === 'rail') this._railRun = { gen: this._surveyRailG(k), k: k.id };
+      else if (j.type === 'hw') this._railRun = { gen: this._roadHwG(k), k: k.id };
       else this._powerGrid(k);
     }
   }

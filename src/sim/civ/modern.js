@@ -125,7 +125,9 @@ const HW_END_CROSS = 0.16;
 // this over or under the ground at the end
 const HW_PAST = 0.45;
 const HW_OPEN = 2;
-const HW_RUN_MIN = 4;
+// (round 45: 12, it was 4; a piece of 7 tiles read as a stray strip of
+// runway beside the rail, round 44)
+const HW_RUN_MIN = 12;
 // (round 41) the longest street (tiles) laid on from a highway's end to its
 // town's streets where none lies on its line (_hwMask; round 43: 6, it
 // was 4)
@@ -143,10 +145,48 @@ const HW_TWIN = 0.7;
 // (round 43) a run that cannot be laid whole is cut back to its longest
 // clean piece at least HW_PIECE tiles long between two of its ends
 // (hwLevels), levelling it at most HW_TRIES times
-const HW_PIECE = 7;
+const HW_PIECE = 12;
 const HW_TRIES = 48;
 // the deck's half width, shoulders and all (InfraRenderer: HW_W / 2 + 0.14)
 const HW_HALF = 0.45;
+// (round 45) The highways between towns (_roadHwG): in the Atomic era a
+// realm joins two of its towns by a divided highway across the country,
+// from a street of one to a street of the other, on the ground at the
+// road's grade (round 44: the highways beside the rail lines stood on 0
+// to 2 runs a world by Year 600, ending in fields, and carried no traffic).
+// Sizes in tiles (world units): the deck's half width with its shoulders
+// (HALF), the carriageways' outer edge (CW), the median's half width
+// (MED), the line between each carriageway's two lanes (LANE), the lanes'
+// centres (inner, outer), the half width of the street an end tapers down
+// to over END tiles and keeps for its last NECK tiles (so it leaves its
+// street between the houses either side), the deck over the highest ground under it
+// (SKIN), the centre line's point spacing (STEP), the shortest highway
+// kept (MIN, tiles along its centre line), the most a realm lays (MAX),
+// the highest bank it rides on (FILL) and its grade (along); the survey's
+// steepest step across open ground (SLOPE, over a tile), its price on bare
+// rock (ROCK, half again on snow), the built-up middle of a town it passes
+// (OTHER, of its build radius) and its margin round the two towns (BOX).
+export const RH = Object.freeze({
+  HALF: 0.58,
+  CW: 0.49,
+  MED: 0.06,
+  LANE: 0.275,
+  INNER: 0.17,
+  OUTER: 0.38,
+  STREET: 0.4,
+  NECK: 0.75,
+  END: 1.5,
+  SKIN: 0.025,
+  STEP: 0.5,
+  MIN: 12,
+  MAX: 4,
+  FILL: 1.5 * 0.38 * BUILDING.scale,
+  GRADE: 1 / 8,
+  SLOPE: 0.45,
+  ROCK: 3,
+  OTHER: 0.6,
+  BOX: 30,
+});
 // (round 37) a line's end stands at most this far off its level over the
 // ground (the bed on the ground, a guideway at its usual height): a line
 // end with no station is pulled back along the line to dry land at grade,
@@ -957,6 +997,117 @@ function tanAt(P, i) {
   const L = Math.hypot(dx, dz) || 1;
   return [dx / L, dz / L];
 }
+// (round 45) A highway between towns as both renderers draw it: at each
+// point of its centre line the cross-section's direction (the bisector of
+// the steps either side, Nx/Nz: to the right of the way it runs, x east
+// and z south, the side traffic keeps to), the mitre's
+// stretch (M), the distance along it to its nearer end (dE), its width
+// there (wf: 1, narrowing to a street's width over RH.END tiles,
+// smoothly, then a street's width for the last RH.NECK) and how far its cross-section has turned to lie on the ground
+// (ew: 0 out on the run, 1 at an end, where it meets its street flush).
+export function roadHwFrame(h) {
+  if (h._fr && h._fr.pts === h.pts) return h._fr;
+  const P = h.pts,
+    n = P.length / 2;
+  const Nx = new Float32Array(n),
+    Nz = new Float32Array(n),
+    M = new Float32Array(n),
+    dE = new Float32Array(n),
+    wf = new Float32Array(n),
+    ew = new Float32Array(n);
+  const acc = new Float32Array(n);
+  for (let i = 1; i < n; i++) acc[i] = acc[i - 1] + Math.hypot(P[i * 2] - P[i * 2 - 2], P[i * 2 + 1] - P[i * 2 - 1]);
+  const L = acc[n - 1];
+  const s0 = RH.STREET / RH.HALF;
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, i - 1),
+      b = Math.min(n - 1, i + 1);
+    const dx = P[b * 2] - P[a * 2],
+      dz = P[b * 2 + 1] - P[a * 2 + 1];
+    const l = Math.hypot(dx, dz) || 1;
+    Nx[i] = -dz / l;
+    Nz[i] = dx / l;
+    let m = 1;
+    if (i > 0 && i < n - 1) {
+      const sx = P[i * 2 + 2] - P[i * 2],
+        sz = P[i * 2 + 3] - P[i * 2 + 1];
+      const sl = Math.hypot(sx, sz) || 1;
+      m = 1 / Math.max(0.7, (sx * dx + sz * dz) / (sl * l));
+    }
+    M[i] = m;
+    const d = Math.min(acc[i], L - acc[i]);
+    dE[i] = d;
+    const t = Math.min(1, Math.max(0, d - RH.NECK) / RH.END);
+    const s = t * t * (3 - 2 * t);
+    wf[i] = s0 + (1 - s0) * s;
+    ew[i] = 1 - s;
+  }
+  return (h._fr = { pts: P, n, Nx, Nz, M, dE, wf, ew, len: L });
+}
+// The deck's level at point i of highway h, o across it (+ right, before
+// the taper): level across at h.ys[i] on the run, turning to lie on the ground
+// at its ends, never under the ground
+export function roadHwY(w, h, i, o) {
+  const F = roadHwFrame(h);
+  const P = h.pts;
+  const x = P[i * 2] + F.Nx[i] * o * F.wf[i] * F.M[i],
+    z = P[i * 2 + 1] + F.Nz[i] * o * F.wf[i] * F.M[i];
+  const g = Math.max(w.heightAt(x, z), SEA_LEVEL);
+  let y = h.ys[i];
+  const e = F.ew[i];
+  if (e > 0) y += (g + RH.SKIN - y) * e;
+  return Math.max(y, g + RH.SKIN * 0.5);
+}
+// The levels of a highway between towns along centre line P (flat): over
+// the highest ground under its width at each point and halfway to the
+// next, eased along so it rides small bumps, and held to the road's grade
+// by banking the deck up over a dip (never cut down into a rise); each end
+// on the ground at its street. {ys} or, unless forced, {why}: 'fill' where
+// it would stand higher than RH.FILL over the ground beneath, 'ramp' where
+// an end cannot come down to its street at about the grade.
+function roadHwLevels(w, P, force = false) {
+  const n = P.length / 2;
+  const F = roadHwFrame({ pts: P });
+  const gmax = new Float32Array(n),
+    gmin = new Float32Array(n),
+    gc = new Float32Array(n);
+  const O = [0, RH.HALF * 0.5, -RH.HALF * 0.5, RH.HALF, -RH.HALF];
+  for (let i = 0; i < n; i++) {
+    let hi = -Infinity,
+      lo = Infinity;
+    const at = [[P[i * 2], P[i * 2 + 1]]];
+    if (i + 1 < n) at.push([(P[i * 2] + P[i * 2 + 2]) / 2, (P[i * 2 + 1] + P[i * 2 + 3]) / 2]);
+    for (const [x, z] of at)
+      for (const o of O) {
+        const g = Math.max(w.heightAt(x + F.Nx[i] * o * F.wf[i], z + F.Nz[i] * o * F.wf[i]), SEA_LEVEL);
+        hi = Math.max(hi, g);
+        lo = Math.min(lo, g);
+      }
+    gmax[i] = hi;
+    gmin[i] = lo;
+    gc[i] = Math.max(w.heightAt(P[i * 2], P[i * 2 + 1]), SEA_LEVEL);
+  }
+  const base = new Float32Array(n);
+  for (let i = 0; i < n; i++) base[i] = gmax[i] + RH.SKIN;
+  let y = Float32Array.from(base);
+  for (let pass = 0; pass < 3; pass++) {
+    const y2 = Float32Array.from(y);
+    for (let i = 1; i + 1 < n; i++) y2[i] = Math.max(base[i], (y[i - 1] + 2 * y[i] + y[i + 1]) / 4);
+    y = y2;
+  }
+  // the ends on the ground at their streets
+  y[0] = gc[0] + RH.SKIN;
+  y[n - 1] = gc[n - 1] + RH.SKIN;
+  const step = (i) => Math.hypot(P[i * 2] - P[i * 2 - 2], P[i * 2 + 1] - P[i * 2 - 1]);
+  for (let i = 1; i < n - 1; i++) y[i] = Math.max(y[i], y[i - 1] - RH.GRADE * step(i));
+  for (let i = n - 2; i > 0; i--) y[i] = Math.max(y[i], y[i + 1] - RH.GRADE * step(i + 1));
+  if (!force) {
+    for (let i = 0; i < n; i++) if (y[i] - gmin[i] > RH.FILL) return { why: 'fill' };
+    // (an end standing a step under the deck behind it: a rise right at the street)
+    for (let i = 1; i < n; i++) if (Math.abs(y[i] - y[i - 1]) > RH.GRADE * 1.8 * step(i) + 0.02) return { why: i < 4 || i > n - 5 ? 'ramp' : 'grade' };
+  }
+  return { ys: y };
+}
 // the highway's centre beside point i of a track
 export function hwPoint(P, i) {
   const [tx, tz] = tanAt(P, i);
@@ -994,6 +1145,46 @@ function rdp(P, eps) {
     }
   }
   return P.filter((_, i) => keep[i]);
+}
+// (round 45) corners cut it times (Chaikin), the two ends kept
+function chaikinKeep(P, it) {
+  let Q = P;
+  for (let r = 0; r < it && Q.length > 2; r++) {
+    const out = [Q[0]];
+    for (let i = 0; i + 1 < Q.length; i++) {
+      const [ax, az] = Q[i],
+        [bx, bz] = Q[i + 1];
+      if (i > 0) out.push([ax * 0.75 + bx * 0.25, az * 0.75 + bz * 0.25]);
+      if (i + 2 < Q.length) out.push([ax * 0.25 + bx * 0.75, az * 0.25 + bz * 0.75]);
+    }
+    out.push(Q[Q.length - 1]);
+    Q = out;
+  }
+  return Q;
+}
+// a polyline's points every step along it (both ends kept), flat [x, z, ...]
+function resampleFlat(P, step) {
+  const out = [P[0][0], P[0][1]];
+  let carry = 0;
+  for (let i = 0; i + 1 < P.length; i++) {
+    const [ax, az] = P[i],
+      [bx, bz] = P[i + 1];
+    const L = Math.hypot(bx - ax, bz - az);
+    if (L < 1e-6) continue;
+    let d = step - carry;
+    while (d < L - 1e-6) {
+      out.push(ax + ((bx - ax) * d) / L, az + ((bz - az) * d) / L);
+      d += step;
+    }
+    carry = L - (d - step);
+  }
+  const lx = P[P.length - 1][0],
+    lz = P[P.length - 1][1];
+  const n = out.length;
+  // (the last point lands on the end: one too close to it is dropped)
+  if (Math.hypot(out[n - 2] - lx, out[n - 1] - lz) < step * 0.4 && n > 2) out.length = n - 2;
+  out.push(lx, lz);
+  return out;
 }
 // corners rounded with a radius up to R, sampled every SPACING
 function fillet(P0, R) {
@@ -1080,6 +1271,10 @@ export const modern = {
     this._railTrial = null;
     this._railPend = null;
     this._railPendT = null;
+    // (round 45) the highways between towns (_roadHwG)
+    this.roadHw = [];
+    this.hwRoadMask = null;
+    this._rhTile = null;
     civPathGReset();
   },
 
@@ -1746,6 +1941,11 @@ export const modern = {
       if (has('electricity') && now - T.power > 15) {
         T.power = now;
         this._realmJob('power', k);
+      }
+      // (round 45) the Atomic era's highways between towns, a realm's turn
+      if ((k.era || 0) >= 6 && now - (T.hw ?? -1e9) > 30) {
+        T.hw = now;
+        this._realmJob('hw', k);
       }
       if (F?.requestTrain && now - T.train > 8) {
         T.train = now;
@@ -3323,15 +3523,18 @@ export const modern = {
       const sl = w.slopeAt(i % w.w, (i / w.w) | 0);
       return sl > from ? (sl - from) * k : 0;
     };
+    // (round 45) a highway between towns is crossed, never followed
+    const hm = this.hwRoadMask;
     if (kind === 'rail') {
       const base = this._roadCost();
       return (i) => {
         if (mask[i] & 1) return 2.4; // beside its own track: join it at a switch instead
+        const hc = hm && hm[i] ? 6 : 0;
         // along a street only where it must (it crosses streets freely)
-        if (use[i] === USE.ROAD) return w.height[i] < SEA_LEVEL + 0.03 ? 2 : 1 + steep(i, 0.3, 9);
+        if (use[i] === USE.ROAD) return (w.height[i] < SEA_LEVEL + 0.03 ? 2 : 1 + steep(i, 0.3, 9)) + hc;
         const c = base(i);
         if (c === Infinity) return c;
-        return c + steep(i, 0.3, 9);
+        return c + steep(i, 0.3, 9) + hc;
       };
     }
     return (i) => {
@@ -3339,7 +3542,7 @@ export const modern = {
       if (w.height[i] < SEA_LEVEL) return 1.5;
       // (a guideway S-looped over lawns and a dome block: never over a building)
       if (use[i] === USE.BUILDING || this.airZone?.[i]) return Infinity;
-      return 1 + w.slopeAt(i % w.w, (i / w.w) | 0) * 0.8 + steep(i, 0.45, 7);
+      return 1 + w.slopeAt(i % w.w, (i / w.w) | 0) * 0.8 + steep(i, 0.45, 7) + (hm && hm[i] ? 6 : 0);
     };
   },
   // A highway beside a track wherever it runs outside the towns and on land
@@ -3368,7 +3571,8 @@ export const modern = {
         tz = Math.floor(z);
       if (!w.inBounds(tx, tz)) return false;
       const u = this.use[tz * W + tx];
-      return u === USE.BUILDING || u === USE.RUIN;
+      // (round 45: nor over a highway between towns, _roadHwG)
+      return u === USE.BUILDING || u === USE.RUIN || !!this.hwRoadMask?.[tz * W + tx];
     };
     for (let i = 0; i < n; i++) C[i] = hwPoint(P, i);
     for (let i = 0; i < n; i++) {
@@ -3777,9 +3981,16 @@ export const modern = {
           const d = u?.alive ? Math.hypot(u.cx - x, u.cz - z) : Infinity;
           if (d < bd) (bd = d), (v = u);
         }
-        if (v && this.layRoad(v, t)) laid++;
+        // (round 45: laid as no town's street, so its town's planner never
+        // takes it up again as a dead-end spur: round 44's access streets
+        // were pruned tile by tile, and the deck ended in a meadow)
+        if (v && this.layRoad(null, t)) laid++;
       }
     }
+    // (round 45) and the road under each run's deck (_widenAlong), on every
+    // build: round 44 laid it only when a line first became a highway, and
+    // not at all, its tiles already marked as the highway's strip
+    laid += this._widenAlong(k);
     if (laid) this.fieldVersion++;
     return laid;
   },
@@ -3797,7 +4008,8 @@ export const modern = {
           tz = Math.floor(z);
         if (!w.inBounds(tx, tz)) continue;
         const t = tz * W + tx;
-        if (this.use[t] !== USE.FREE || this.railMask?.[t] || w.height[t] < SEA_LEVEL + 0.05 || w.type[t] === TILE.ROCK || w.type[t] === TILE.SNOW) continue;
+        // (round 45: the strip's own mark, 4, is no bar to its road)
+        if (this.use[t] !== USE.FREE || this.railMask?.[t] & 3 || w.height[t] < SEA_LEVEL + 0.05 || w.type[t] === TILE.ROCK || w.type[t] === TILE.SNOW) continue;
         let v = null,
           bd = Infinity;
         for (const vid of k.villages) {
@@ -3813,6 +4025,412 @@ export const modern = {
     }
     if (n) this.fieldVersion++;
     return n;
+  },
+  // ------------------------------------------------------------ highways between towns
+  // (round 45) The Atomic era's highways: a realm's turn (Civilization.
+  // _realmJobs, a slice a tick) picks two of its towns with none between
+  // them, nearest first (towns already joined by rail or a surveyed road
+  // before others), searches a way from the street of one nearest the other
+  // to any street of the other over open country (round hills at the road's
+  // grade, off buildings, ruins, squares, the water and every other town's
+  // paving, crossing a railway where it must), smooths it into gentle
+  // curves and lays it on the ground: a road under its centre line, joined
+  // to both towns' streets, its deck's strip kept clear of buildings, fields
+  // and trees (hwRoadMask). A pair refused is tried again ten years on.
+  roadHighways(kid = null) {
+    const L = this.roadHw || [];
+    return kid == null ? L : L.filter((h) => h.kingdom === kid);
+  },
+  // the highway whose road runs over tile t (its centre line's nearest point: {h, i}), or null
+  roadHwAt(t) {
+    return this._rhTile?.get(t) || null;
+  },
+  _roadHw(k) {
+    return runGen(this._roadHwG(k));
+  },
+  *_roadHwG(k) {
+    if ((k.era || 0) < 6 || !this.law('civRoads')) return;
+    if (!this.roadHw) this.roadHw = [];
+    this._roadHwPrune();
+    const W = this.world.w;
+    const towns = k.villages.map((id) => this.villages[id]).filter((v) => v?.alive && v.roadTiles?.length);
+    if (towns.length < 2) return;
+    const mine = this.roadHw.filter((h) => h.kingdom === k.id).length;
+    if (mine >= Math.min(RH.MAX, 1 + (towns.length >> 1))) return;
+    const now = this.game.time.total;
+    const fail = k.hwFail || (k.hwFail = {});
+    const reach = 70 * Math.sqrt(Math.max(1, this.budget.area));
+    const cap = this.villages[k.capital];
+    const joined = (A, B) => this.railBetween(A.id, B.id) || (cap && ((A === cap && k.roadLinks?.has(B.id)) || (B === cap && k.roadLinks?.has(A.id))));
+    const has = (v) => this.roadHw.some((h) => h.a === v.id || h.b === v.id);
+    let best = null,
+      bs = Infinity;
+    for (let i = 0; i < towns.length; i++)
+      for (let j = i + 1; j < towns.length; j++) {
+        const A = towns[i],
+          B = towns[j];
+        if (A.landId !== B.landId || Math.abs(A.cx - B.cx) > W / 2) continue;
+        const key = Math.min(A.id, B.id) + ':' + Math.max(A.id, B.id);
+        if (now - (fail[key] ?? -1e9) < YEAR * 10) continue;
+        if (this.roadHw.some((h) => (h.a === A.id && h.b === B.id) || (h.a === B.id && h.b === A.id))) continue;
+        const d = Math.hypot(A.cx - B.cx, A.cz - B.cz);
+        if (d > reach || d - this._pavedRadius(A) - this._pavedRadius(B) < RH.MIN - 3) continue;
+        const s = d - (joined(A, B) ? 15 : 0) - (has(A) && has(B) ? -20 : !has(A) && !has(B) ? 6 : 0);
+        if (s < bs) (bs = s), (best = { A, B, key });
+      }
+    if (!best) return;
+    const r = yield* this._roadHwSurvey(best.A, best.B);
+    const why = this.hwRoadWhy || (this.hwRoadWhy = {});
+    if (!r || r.why) {
+      fail[best.key] = now;
+      const y = r?.why || 'path';
+      why[y] = (why[y] || 0) + 1;
+      return;
+    }
+    // (the world moved on while the search ran: the strip is checked again)
+    const bad = this._roadHwClearOf(r.pts, best.A, best.B, null, r.st);
+    if (bad) {
+      fail[best.key] = now;
+      why[bad] = (why[bad] || 0) + 1;
+      return;
+    }
+    why.laid = (why.laid || 0) + 1;
+    this._roadHwLay(k, best.A, best.B, r);
+  },
+  // the built-up middles of the towns other than A and B near a box (their
+  // outskirts, fields and lanes may be passed: their buildings never are)
+  _roadHwOthers(A, B, x0, z0, x1, z1) {
+    const out = [];
+    for (const v of this.villages) {
+      if (!v?.alive || v === A || v === B) continue;
+      const P = this._pavedRadius(v),
+        R = Math.min(P, (v.buildRadius || v.radius || 6) * RH.OTHER);
+      if (v.cx + P < x0 || v.cx - P > x1 || v.cz + P < z0 || v.cz - P > z1) continue;
+      out.push([v.cx, v.cz, R, P]);
+    }
+    return out;
+  },
+  // The way from a street of A to a street of B: {pts (the smoothed centre
+  // line, flat), ys (its levels), len} or {why}
+  *_roadHwSurvey(A, B) {
+    const w = this.world;
+    const W = w.w,
+      H = w.h;
+    const use = this.use;
+    const RA = this._pavedRadius(A),
+      RB = this._pavedRadius(B);
+    const d2 = (v, i) => ((i % W) + 0.5 - v.cx) ** 2 + (((i / W) | 0) + 0.5 - v.cz) ** 2;
+    // a town's streets: every road laid within its paving (its own, and the
+    // roads out to its station, its fields and the next town), never
+    // another highway's
+    const streets = (v, R) => {
+      const S = new Set();
+      const x0 = Math.max(0, Math.floor(v.cx - R)),
+        x1 = Math.min(W - 1, Math.ceil(v.cx + R)),
+        z0 = Math.max(0, Math.floor(v.cz - R)),
+        z1 = Math.min(H - 1, Math.ceil(v.cz + R));
+      for (let z = z0; z <= z1; z++)
+        for (let x = x0; x <= x1; x++) {
+          const i = z * W + x;
+          if (use[i] === USE.ROAD && d2(v, i) <= R * R && w.height[i] >= SEA_LEVEL + 0.02 && !this._rhTile?.has(i) && !this.hwRoadMask?.[i] && !(this.railMask?.[i] & 4)) S.add(i);
+        }
+      return S;
+    };
+    const Aset = streets(A, RA),
+      Bset = streets(B, RB);
+    for (const i of Aset) if (Bset.has(i)) Aset.delete(i);
+    const ST = new Set([...Aset, ...Bset]);
+    if (!Aset.size || !Bset.size) return { why: 'street' };
+    // the start: A's street nearest B (its edge facing B); the search ends
+    // on any of B's streets, aimed at B's nearest A
+    let s0 = -1,
+      g0 = -1,
+      bd = Infinity;
+    for (const i of Aset) {
+      const d = d2(B, i);
+      if (d < bd) (bd = d), (s0 = i);
+    }
+    bd = Infinity;
+    for (const i of Bset) {
+      const d = d2(A, i);
+      if (d < bd) (bd = d), (g0 = i);
+    }
+    const BM = RH.BOX;
+    const x0 = Math.max(2, Math.floor(Math.min(A.cx, B.cx) - BM)),
+      x1 = Math.min(W - 3, Math.ceil(Math.max(A.cx, B.cx) + BM)),
+      z0 = Math.max(2, Math.floor(Math.min(A.cz, B.cz) - BM)),
+      z1 = Math.min(H - 3, Math.ceil(Math.max(A.cz, B.cz) + BM));
+    const others = this._roadHwOthers(A, B, x0, z0, x1, z1);
+    const kc = this.keepClear,
+      az = this.airZone,
+      rm = this.railMask,
+      hm = this.hwRoadMask,
+      ht = w.height;
+    const blocked = (u) => u === USE.BUILDING || u === USE.RUIN || u === USE.QUARRY;
+    const RA3 = (RA - 3) ** 2,
+      RB3 = (RB - 3) ** 2;
+    // the ground just off a street, where the deck still has a street's width
+    const nearS = new Set();
+    for (const S of [Aset, Bset])
+      for (const i of S)
+        for (let dz = -1; dz <= 1; dz++)
+          for (let dx = -1; dx <= 1; dx++) {
+            const j = i + dz * W + dx;
+            if (!Aset.has(j) && !Bset.has(j)) nearS.add(j);
+          }
+    const cost = (i) => {
+      const x = i % W,
+        z = (i / W) | 0;
+      if (x < x0 || x > x1 || z < z0 || z > z1) return Infinity;
+      // A's and B's streets (their squares among them) are the ways in and
+      // out: the run itself starts where the way leaves the last of them
+      if (Aset.has(i) || Bset.has(i)) return 1;
+      if (ht[i] < SEA_LEVEL + 0.05) return Infinity;
+      const u = use[i];
+      if (blocked(u) || kc?.[i] || az?.[i] || hm?.[i] || rm?.[i] & 4) return Infinity;
+      // inside A's or B's paving off the streets: open ground or a field,
+      // never beside a building (below), dearer in from the edge
+      const da = d2(A, i),
+        db = d2(B, i);
+      const ina = da <= RA * RA,
+        inb = db <= RB * RB;
+      if ((ina || inb) && u !== USE.FREE && u !== USE.PLOT) return Infinity;
+      let oc = 0;
+      for (const [cx, cz, R, P] of others) {
+        const dd = (x + 0.5 - cx) ** 2 + (z + 0.5 - cz) ** 2;
+        if (dd <= R * R) return Infinity;
+        if (dd <= P * P) oc = 4;
+      }
+      const t = w.type[i];
+      if (t === TILE.LAVA || t === TILE.ICE) return Infinity;
+      // room for the deck's width: nothing built on a tile edge to edge
+      // with it (corner to corner its strip never reaches), unless it is just
+      // off a street, where the deck is still a street's width (the strip
+      // itself is checked after: _roadHwClearOf)
+      let c = (u === USE.ROAD ? 0.75 : 1) + oc;
+      let sl = 0;
+      const nr = nearS.has(i);
+      for (let dz = -1; dz <= 1; dz++)
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dz) continue;
+          const j = i + dz * W + dx;
+          if ((!dx || !dz) && ((blocked(use[j]) && !nr) || hm?.[j] || rm?.[j] & 4)) return Infinity;
+          if (ht[j] < SEA_LEVEL + 0.05) c += 1.5;
+          if (!dx || !dz) sl = Math.max(sl, Math.abs(ht[j] - ht[i]));
+        }
+      if (sl > RH.SLOPE) return Infinity;
+      c += sl * 8;
+      if (ina || inb) c += (ina ? da : db) > (ina ? RA3 : RB3) ? 3 : 6; // (a town's open ground: dear, its middle dearer)
+      if (u === USE.PLOT) c += 3;
+      if (t === TILE.ROCK) c += RH.ROCK;
+      if (t === TILE.SNOW) c += RH.ROCK * 1.5;
+      // a railway is crossed, never followed; a guideway or a viaduct passed under
+      const r = rm?.[i] || 0;
+      if (r & 1) c += 7;
+      if (r & 2) c += 9;
+      if (r & 8) c += 1.5;
+      if (w.flora[i] === FLORA.BOULDER) c += 2;
+      return c;
+    };
+    const climb = { h: this._railHS(), g: RH.GRADE * 0.75, k: 40 };
+    const sx = s0 % W,
+      sy = (s0 / W) | 0;
+    const p = yield* civPathG(w, sx, sy, g0 % W, (g0 / W) | 0, cost, 16000, 0.75, (i) => Bset.has(i), null, climb);
+    if (!p || !p.length || !Bset.has(p[p.length - 1])) return { why: 'path' };
+    const full = [s0, ...p];
+    // the run: from the last of A's streets it leaves to the first of B's
+    let s = 0;
+    for (let q = 0; q < full.length; q++) if (Aset.has(full[q])) s = q;
+    const T = full.slice(s);
+    if (T.length < 6) return { why: 'short' };
+    const C0 = T.map((i) => [(i % W) + 0.5, ((i / W) | 0) + 0.5]);
+    // gentle curves where the strip stays clear, tighter ones where not
+    let pts = null,
+      why = 'lot';
+    for (const [eps, it] of [
+      [0.8, 3],
+      [0.45, 2],
+      [0, 1],
+    ]) {
+      const Q = chaikinKeep(eps ? rdp(C0, eps) : C0, it);
+      const P = resampleFlat(Q, RH.STEP);
+      const bad = this._roadHwClearOf(P, A, B, others, ST);
+      if (!bad) {
+        pts = P;
+        break;
+      }
+      why = bad;
+    }
+    if (!pts) return { why };
+    const n = pts.length / 2;
+    let len = 0;
+    for (let i = 1; i < n; i++) len += Math.hypot(pts[i * 2] - pts[i * 2 - 2], pts[i * 2 + 1] - pts[i * 2 - 1]);
+    if (len < RH.MIN) return { why: 'short' };
+    const lv = roadHwLevels(w, pts);
+    if (lv.why) return { why: lv.why };
+    return { pts: Float32Array.from(pts), ys: lv.ys, len, st: ST };
+  },
+  // The deck's strip along centre line P (flat): null when clear, else why
+  // not ('lot': over a building, a ruin, a square, an airport's zone,
+  // another highway or another town; 'wet': over the water)
+  _roadHwClearOf(P, A, B, others = null, streets = null) {
+    const w = this.world;
+    const W = w.w;
+    const n = P.length / 2;
+    if (!others) {
+      let x0 = Infinity,
+        x1 = -Infinity,
+        z0 = Infinity,
+        z1 = -Infinity;
+      for (let i = 0; i < n; i++) {
+        x0 = Math.min(x0, P[i * 2]);
+        x1 = Math.max(x1, P[i * 2]);
+        z0 = Math.min(z0, P[i * 2 + 1]);
+        z1 = Math.max(z1, P[i * 2 + 1]);
+      }
+      others = this._roadHwOthers(A, B, x0 - 2, z0 - 2, x1 + 2, z1 + 2);
+    }
+    const h = { pts: P };
+    const F = roadHwFrame(h);
+    const RA = this._pavedRadius(A),
+      RB = this._pavedRadius(B);
+    const inAB = (x, z) => (x - A.cx) ** 2 + (z - A.cz) ** 2 <= RA * RA || (x - B.cx) ** 2 + (z - B.cz) ** 2 <= RB * RB;
+    const O = [0, 0.3, -0.3, RH.HALF + 0.06, -RH.HALF - 0.06];
+    for (let i = 0; i < n; i++) {
+      const at = [[P[i * 2], P[i * 2 + 1], F.Nx[i], F.Nz[i], F.wf[i]]];
+      if (i + 1 < n) at.push([(P[i * 2] + P[i * 2 + 2]) / 2, (P[i * 2 + 1] + P[i * 2 + 3]) / 2, F.Nx[i], F.Nz[i], (F.wf[i] + F.wf[i + 1]) / 2]);
+      for (const [x, z, nx, nz, f] of at)
+        for (const o of O) {
+          const px = x + nx * o * f,
+            pz = z + nz * o * f;
+          const tx = Math.floor(px),
+            tz = Math.floor(pz);
+          if (tx < 1 || tz < 1 || tx >= W - 1 || tz >= w.h - 1) return 'lot';
+          const t = tz * W + tx;
+          const u = this.use[t];
+          // (over A's or B's own streets, its square among them: a street meeting a street)
+          if (u === USE.ROAD && streets?.has(t)) continue;
+          const bad = (u === USE.BUILDING || u === USE.RUIN || u === USE.QUARRY ? 'u' + u : this.keepClear?.[t] ? 'kc' : this.airZone?.[t] ? 'air' : this.hwRoadMask?.[t] ? 'hm' : this.railMask?.[t] & 4 ? 'rm4' : w.height[t] < SEA_LEVEL + 0.03 ? 'wet' : !inAB(px, pz) && others.some(([cx, cz, R]) => (px - cx) ** 2 + (pz - cz) ** 2 <= R * R) ? 'oth' : null);
+          if (bad) return bad === 'wet' ? 'wet' : 'lot';
+        }
+    }
+    return null;
+  },
+  // Lay highway r between towns A and B: its road, its strip, its traffic map
+  _roadHwLay(k, A, B, r) {
+    const w = this.world;
+    const W = w.w;
+    const P = r.pts,
+      n = P.length / 2;
+    const h = { id: (this._nextHw = (this._nextHw || 0) + 1), kingdom: k.id, a: A.id, b: B.id, pts: P, ys: r.ys, len: r.len, built: this.game.time.total, road: [], tiles: [] };
+    // the road under its centre line, joined edge to edge (a car's street
+    // never meets the next at a corner only)
+    const road = [];
+    const tileAt = (x, z) => Math.floor(z) * W + Math.floor(x);
+    let prev = -1;
+    for (let i = 0; i + 1 < n; i++) {
+      const ax = P[i * 2],
+        az = P[i * 2 + 1],
+        bx = P[i * 2 + 2],
+        bz = P[i * 2 + 3];
+      for (let s = 0; s < 4; s++) {
+        const x = ax + ((bx - ax) * s) / 4,
+          z = az + ((bz - az) * s) / 4;
+        const t = tileAt(x, z);
+        if (t === prev) continue;
+        if (prev >= 0 && (t % W) !== (prev % W) && ((t / W) | 0) !== ((prev / W) | 0)) {
+          // (a diagonal step: the corner nearer the line between them)
+          const c1 = ((prev / W) | 0) * W + (t % W),
+            c2 = ((t / W) | 0) * W + (prev % W);
+          const d = (c) => Math.hypot((c % W) + 0.5 - x, ((c / W) | 0) + 0.5 - z);
+          road.push(d(c1) <= d(c2) ? c1 : c2);
+        }
+        road.push(t);
+        prev = t;
+      }
+    }
+    const lt = tileAt(P[n * 2 - 2], P[n * 2 - 1]);
+    if (lt !== prev) road.push(lt);
+    for (const t of road) {
+      if (this.use[t] === USE.BUILDING || this.use[t] === USE.RUIN) continue;
+      if (this.use[t] !== USE.ROAD && w.height[t] >= SEA_LEVEL) this.layRoad(null, t);
+      h.road.push(t);
+    }
+    // the deck's strip, and a little room past its edges for the trees
+    const strip = new Set();
+    const F = roadHwFrame(h);
+    for (let i = 0; i < n; i++) {
+      const at = [[P[i * 2], P[i * 2 + 1]]];
+      if (i + 1 < n) at.push([(P[i * 2] + P[i * 2 + 2]) / 2, (P[i * 2 + 1] + P[i * 2 + 3]) / 2]);
+      for (const [x, z] of at)
+        for (let o = -RH.HALF - 0.45; o <= RH.HALF + 0.46; o += 0.26) {
+          const t = tileAt(x + F.Nx[i] * o * F.wf[i], z + F.Nz[i] * o * F.wf[i]);
+          if (t < 0 || t >= w.size) continue;
+          if (Math.abs(o) <= RH.HALF + 0.08) strip.add(t);
+          const f = w.flora[t];
+          if (f && (isTreeId(f) || f === FLORA.BOULDER || f === FLORA.WHEAT) && (Math.abs(o) <= RH.HALF + 0.08 || isTreeId(f))) w.setFlora(t % W, (t / W) | 0, FLORA.NONE);
+        }
+    }
+    for (const t of strip) {
+      if (this.use[t] === USE.PLOT) {
+        this._removePlotTile(t);
+        if (w.type[t] === TILE.FARMLAND) w.setType(t % W, (t / W) | 0, TILE.GRASS);
+      }
+      h.tiles.push(t);
+    }
+    this.roadHw.push(h);
+    this._roadHwMaps();
+    this.fieldVersion++;
+    this.infraVersion++;
+    this._firstUse(k, 'highway', { x: P[(n >> 1) * 2], z: P[(n >> 1) * 2 + 1] });
+    return h;
+  },
+  // the strip mask (no building, field or tree on a highway's deck) and the
+  // map from each road tile to its highway and nearest centre point
+  _roadHwMaps() {
+    const w = this.world;
+    const N = w.size;
+    if (!this.hwRoadMask || this.hwRoadMask.length !== N) this.hwRoadMask = new Uint8Array(N);
+    else this.hwRoadMask.fill(0);
+    const M = (this._rhTile = new Map());
+    for (const h of this.roadHw || []) {
+      for (const t of h.tiles) this.hwRoadMask[t] = 1;
+      const P = h.pts,
+        n = P.length / 2;
+      for (const t of h.road) {
+        const x = (t % w.w) + 0.5,
+          z = ((t / w.w) | 0) + 0.5;
+        let bi = 0,
+          bd = Infinity;
+        for (let i = 0; i < n; i++) {
+          const d = (P[i * 2] - x) ** 2 + (P[i * 2 + 1] - z) ** 2;
+          if (d < bd) (bd = d), (bi = i);
+        }
+        M.set(t, { h, i: bi });
+      }
+    }
+  },
+  // highways whose towns are gone are taken up (their road stays)
+  _roadHwPrune() {
+    const L = this.roadHw;
+    if (!L?.length) return;
+    const keep = L.filter((h) => this.villages[h.a]?.alive && this.villages[h.b]?.alive);
+    if (keep.length === L.length) {
+      for (const h of L) {
+        const o = this.villages[h.a].kingdom;
+        if (o !== h.kingdom && o === this.villages[h.b].kingdom) h.kingdom = o; // (conquered with its towns)
+      }
+      return;
+    }
+    this.roadHw = keep;
+    this._roadHwMaps();
+    this.infraVersion++;
+  },
+  // the ground under highways changed: their levels again (InfraRenderer's
+  // edits); never refused, the deck follows the new ground
+  roadHwRelevel(h) {
+    const r = roadHwLevels(this.world, h.pts, true);
+    h.ys = r.ys;
   },
   // ------------------------------------------------------------ power lines
   // the edge of a town's built ground (its blocks and streets end inside it)

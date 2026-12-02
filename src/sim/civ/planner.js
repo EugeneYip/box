@@ -50,6 +50,8 @@ export const planner = {
     // (round 43) nor under the edge of a raised deck, nor on the strip a
     // highway would take beside a line (modern.js deckMask, hwStrip)
     if (this.deckMask?.[i] || this.hwStrip?.[i]) return false;
+    // (round 45) nor on the deck of a highway between towns (modern.js hwRoadMask)
+    if (this.hwRoadMask?.[i]) return false;
     // (round 43) nor under a stretch of a network build still under way
     if (this._railPend?.[i]) return false;
     // nor in an airport's clear zone (modern.js airZone)
