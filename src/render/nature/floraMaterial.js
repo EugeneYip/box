@@ -27,6 +27,9 @@ export function createSharedUniforms(stateTexture, w, h) {
     uSunDir: { value: new THREE.Vector3(0.5, 0.8, 0.3).normalize() },
     uSunColor: { value: new THREE.Color(1, 0.96, 0.9) },
     uDaylight: { value: 1 },
+    // the sun's day factor before storm cloud dims it: glowcaps light up at
+    // dusk and night, not under a daytime storm's grey
+    uGlowDay: { value: 1 },
     uCloudTex: { value: white },
     uCloudParams: { value: new THREE.Vector4(0, 0, 0, 0) },
     uSnowCover: { value: 0 },
@@ -249,6 +252,7 @@ uniform float uTime;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform float uDaylight;
+uniform float uGlowDay;
 uniform sampler2D uCloudTex;
 uniform vec4 uCloudParams;
 uniform float uSnowCover;
@@ -407,7 +411,7 @@ if (fFire > 0.002) {
 }
 // bioluminescent glowcaps: teal, violet or amber, brightening as night falls
 if (abs(fMat - 11.0) < 0.5) {
-  float night = clamp(1.0 - uDaylight, 0.0, 1.0);
+  float night = clamp(1.0 - uGlowDay, 0.0, 1.0);
   float pulse = 0.8 + 0.2 * sin(uTime * 1.3 + vFIH * 40.0);
   float gDist = smoothstep(16.0, 42.0, distance(vFWorld, cameraPosition));
   totalEmissiveRadiance += fGlowPal(vFGlow.y) * (0.05 + 0.85 * night) * pulse * uFungiGlow * (1.0 - gDist);
@@ -420,7 +424,7 @@ if (abs(fMat - 11.0) < 0.5) {
 // zoom the lit grass round a grove was a hard-edged teal or amber patch, and
 // its pool a large halo with no light in it
 if (vFGlow.x > 0.01 && uFungiGlow > 0.001) {
-  float night = clamp(1.0 - uDaylight * 1.2, 0.0, 1.0) * (1.0 - smoothstep(12.0, 24.0, distance(vFWorld, cameraPosition)));
+  float night = clamp(1.0 - uGlowDay * 1.2, 0.0, 1.0) * (1.0 - smoothstep(12.0, 24.0, distance(vFWorld, cameraPosition)));
   float low = 1.0 - smoothstep(0.12, 1.0, vFHgt);
   float onWood = 1.0 - 0.6 * (1.0 - step(0.5, abs(fMat - 0.0)));
   vec3 gl = mix(fGlowPal(vFGlow.y), vec3(0.75), 0.25);
@@ -476,7 +480,7 @@ export function createDecalMaterials(shared) {
       return texture2D(uHeightTex, xz / uWorldSize).r;
     }`;
   const glow = new THREE.ShaderMaterial({
-    uniforms: { uTime: shared.uTime, uDaylight: shared.uDaylight, uFungiGlow: shared.uFungiGlow, uHeightTex: shared.uHeightTex, uHasHeight: shared.uHasHeight, uOcc: shared.uOcc, uWorldSize: shared.uWorldSize },
+    uniforms: { uTime: shared.uTime, uDaylight: shared.uGlowDay, uFungiGlow: shared.uFungiGlow, uHeightTex: shared.uHeightTex, uHasHeight: shared.uHasHeight, uOcc: shared.uOcc, uWorldSize: shared.uWorldSize },
     vertexShader: common + /* glsl */ `
       varying vec3 vCol;
       varying float vNear;

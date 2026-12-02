@@ -46,7 +46,8 @@ import { geoWrapOn, geoDist } from '../../world/geo.js';
 //     fogColor    haze colour toward the horizon (also scene.background)
 //     ambientColor hemisphere sky irradiance (colour x intensity)
 //   OTHER: sunDir (true sun, kept >= ~2deg up), daylight (0 night .. 1 day,
-//   dimmed by overcast), night, golden (golden-hour 0..1), moonDir,
+//   dimmed by overcast), sunDay (the same before cloud dims it), night,
+//   golden (golden-hour 0..1), moonDir,
 //   sunIntensity, weather {type, intensity}, wind {x, z, strength} (gusty),
 //   lightning (flash 0..1; others may raise it, it is merged), wetness,
 //   snowCover, mist, cloudCover, overcast.
@@ -380,7 +381,12 @@ export class Atmosphere {
     }
     const bolts = this.lightning.update(dt, camera, rig.cur.dist);
     const boltFlash = bolts.flash;
-    if (bolts.strokes > 0 && bolts.strokeW > 0.01) game.pipeline?.flash?.(0xc4ceff, 0.05 * bolts.strokeW);
+    // (round 45) by day the daylight under the deck drowns much of a flash:
+    // it lights the land at under half its night strength (a bolt at 30
+    // tiles by day whitened the whole view into a milky veil)
+    const dayFl = 1 - 0.55 * M.daylight;
+    this._dayFl = dayFl;
+    if (bolts.strokes > 0 && bolts.strokeW > 0.01) game.pipeline?.flash?.(0xc4ceff, 0.05 * bolts.strokeW * dayFl);
     // (round 33) every flash runs on real time, so none outlasts its strobe
     // however far apart the drawn frames come
     this._myFlash = this._sheet.peak * flashEnv(now - this._sheet.t0);
@@ -388,7 +394,7 @@ export class Atmosphere {
     // merged through flashAt, capped by zoom
     if (env.lightning > this._lastFlash + 1e-4) this.flashAt(env.lightning);
     this._extFlash = this._ext.peak * flashEnv(now - this._ext.t0);
-    const flash = Math.min(1, Math.max(boltFlash, this._myFlash, this._extFlash));
+    const flash = Math.min(1, Math.max(boltFlash, this._myFlash, this._extFlash)) * dayFl;
     env.lightning = flash;
     this._lastFlash = flash;
 
@@ -406,7 +412,7 @@ export class Atmosphere {
       const D = rig.cur.dist;
       this.strikeLight.distance = 34 + D * 0.4;
       this.strikeLight.position.y = (b ? b.y : 0) + 6 + D * 0.06;
-      this.strikeLight.intensity = br * (110 + D * 4);
+      this.strikeLight.intensity = br * (110 + D * 4) * this._dayFl;
     }
     this.fitShadow(camera, M.keyDir);
     game.scene.environmentIntensity = (0.62 + 0.12 * mix.overcast + 0.1 * W.wetness) * (1 - 0.35 * mix.storm);
@@ -431,6 +437,10 @@ export class Atmosphere {
       env.sunDir.set(env.sunDir.x * k, 0.035, env.sunDir.z * k);
     }
     env.daylight = M.daylight * (1 - 0.38 * mix.overcast - 0.12 * mix.storm);
+    // (round 45) the sun's own day factor, before cloud dims it: the night
+    // looks of the land (walls darkening, lights coming on) follow the sun's
+    // dusk, so a storm does not bring them on half an hour early
+    env.sunDay = M.daylight;
     // (round 39) Street lamps, square lamps and lit windows (env.lamps, 0 by
     // day .. 1 lit) follow the light the land actually gets: the sun's
     // direct light by its height, plus the sky's, through the exposure, as
@@ -441,11 +451,18 @@ export class Atmosphere {
     // noon). Lamps start at about 0.7 and are all lit by 0.4.
     {
       const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-      const key = M.keyIsMoon ? 0 : lum(M.keyColor) * M.keyIntensity * Math.max(0, M.sunDir.y);
+      // (round 45: by the height the key light falls from, a storm's lifted
+      // light included: SkyModel.keyElev, the sun's own height otherwise)
+      const key = M.keyIsMoon ? 0 : lum(M.keyColor) * M.keyIntensity * (M.keyElev ?? Math.max(0, M.sunDir.y));
       // (round 43: without the night's fill floor and a storm's daytime lift,
       // SkyModel.lampK, so the lamps come on as before)
       env.light = ((key + lum(M.hemiSky) * M.hemiIntensity) * M.exposure) / (M.lampK || 1);
       env.lamps = 1 - smoothstep(0.4, 0.7, env.light);
+      // (round 45) a storm by day keeps its lamps at the noon storm's level
+      // (about 0.7) at every daylight hour, keyed to the day factor: at 15:00
+      // and 17:00 they and the lit windows were full on and read as night;
+      // they come up to full as the sun goes
+      env.lamps = Math.min(env.lamps, 1 - 0.3 * mix.storm * M.daylight);
       // (round 41) How many of the windows the night lights may light now
       // (1 = all of them): in a storm or under heavy cloud by day the
       // lamps come on, but only about a quarter of the windows, as the sun
