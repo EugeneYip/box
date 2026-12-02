@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SEA_LEVEL } from '../../world/constants.js';
 import { BUILDING, VEHICLE } from '../../core/scale.js';
-import { hwPoint, hwJoin, EMB_MAX, TUN_COVER, HW_COVER, GRADE } from '../../sim/civ/modern.js';
+import { hwPoint, hwJoin, EMB_MAX, TUN_COVER, HW_COVER, GRADE, RH, roadHwFrame, roadHwY } from '../../sim/civ/modern.js';
 import { GeoBuilder } from './geom.js';
 import { pylonModel, PYLON_ARMS, substationModel, SUB_ARM_Y } from './modernModels.js';
 
@@ -14,6 +14,9 @@ import { pylonModel, PYLON_ARMS, substationModel, SUB_ARM_Y } from './modernMode
 //                stop where a line ends at a station's platform
 //                highways: an asphalt road with gravel shoulders a tile to
 //                the right of the track, where the sim laid its road
+//   roadHighways() (round 45) the highways between towns: a divided road
+//                on the ground, two carriageways of two lanes either side
+//                of a median barrier, each end tapering to its street
 //   powerLines() lattice pylons with sagging wires
 // One merged mesh for everything solid, one set of lines for the wires, and
 // at far zoom one set of thin lines instead of both. Rebuilt when
@@ -296,6 +299,13 @@ function segKey(s) {
   return f + ':' + (_H[0] >>> 0).toString(36) + ':' + (_H[1] >>> 0).toString(36);
 }
 // a power line's: its ends, pylons and substation
+// (round 45) a highway between towns' content key: its id, points and levels
+function rhKey(h) {
+  let k = h.id * 977 + h.pts.length;
+  for (let i = 0; i < h.pts.length; i += 5) k = (Math.imul(k, 31) + ((h.pts[i] * 64) | 0)) | 0;
+  for (let i = 0; i < h.ys.length; i += 2) k = (Math.imul(k, 31) + ((h.ys[i] * 512) | 0)) | 0;
+  return h.id + ':' + (k >>> 0).toString(36);
+}
 function powKey(l) {
   _H[0] = 0x811c9dc5 | 0;
   _H[1] = 374761393;
@@ -366,6 +376,7 @@ export class InfraRenderer {
     // edits not yet applied ([x0, z0, x1, z1] tiles)
     this._segGeo = new Map();
     this._powGeo = new Map();
+    this._rhGeo = new Map(); // (round 45: the highways between towns)
     this._pid = 0;
     this._pend = false;
     // (round 37) the solid geometry in square chunks: key -> {mesh, parts, sig}
@@ -380,6 +391,7 @@ export class InfraRenderer {
     this._msig = null;
     this._segGeo.clear();
     this._powGeo.clear();
+    this._rhGeo.clear();
     for (const ck of [...this._chunks.keys()]) this._setChunk(ck, null);
     this._swapLines();
     this._pend = false;
@@ -1331,6 +1343,115 @@ export class InfraRenderer {
       }
     }
   }
+  // (round 45) One highway between towns: a divided road on the ground
+  // (modern.js roadHwY: level across over the highest ground under it,
+  // banked over dips, each end turning to lie on the ground at its street),
+  // its shoulders, two carriageways of two lanes with white edge lines and
+  // dashed lane lines, yellow lines along a concrete median barrier, and a
+  // concrete face down to the ground where it rides on a bank. Each end
+  // narrows to its street's width over RH.END tiles and keeps it for its
+  // last RH.NECK, the barrier ending in a sloped nose before the narrowing,
+  // so it flares out of the town's street.
+  _roadHwPart(h) {
+    const E = new Emit();
+    const far = [],
+      farC = [];
+    const ends = [];
+    this._roadHw(E, h, far, ends);
+    const c = new THREE.Color(0x34373c);
+    for (let i = 0; i < far.length / 3; i++) farC.push(c.r, c.g, c.b);
+    return { ...E.pack(), far: Float32Array.from(far), farC: Float32Array.from(farC), wire: new Float32Array(0), portals: [], hwEnds: ends, hwLift: 0 };
+  }
+  _roadHw(E, h, far, ends) {
+    const w = this.game.world;
+    const P = h.pts,
+      n = P.length / 2;
+    if (n < 2 || !h.ys || h.ys.length !== n) return;
+    const F = roadHwFrame(h);
+    // the cross-section's offsets (+ right, before the taper)
+    const O = [RH.HALF, RH.CW, RH.LANE, RH.MED, 0, -RH.MED, -RH.LANE, -RH.CW, -RH.HALF];
+    const NO = O.length;
+    const Y = new Float32Array(n * NO);
+    for (let i = 0; i < n; i++) for (let k = 0; k < NO; k++) Y[i * NO + k] = roadHwY(w, h, i, O[k]);
+    const X = (i, o, y) => {
+      const f = F.wf[i] * F.M[i];
+      return [P[i * 2] + F.Nx[i] * o * f, y, P[i * 2 + 1] + F.Nz[i] * o * f];
+    };
+    // the deck's level at any offset (between the sampled ones)
+    const yAt = (i, o) => {
+      let k = 0;
+      while (k < NO - 2 && o < O[k + 1]) k++;
+      const t = Math.min(1, Math.max(0, (O[k] - o) / (O[k] - O[k + 1])));
+      return Y[i * NO + k] + (Y[i * NO + k + 1] - Y[i * NO + k]) * t;
+    };
+    const D = (i, o, up = 0) => X(i, o, yAt(i, o) + up);
+    const gAt = (i, o) => {
+      const [x, , z] = X(i, o, 0);
+      return Math.max(this._h(x, z), SEA_LEVEL);
+    };
+    const C = { asphalt: 0x3b3d42, shoulder: 0x77756f, median: 0x8f8b83, barrier: 0xc9c5bc, barrier2: 0xa8a49b, face: 0x9a948a, white: 0xe8e6dc, yellow: 0xd8b840 };
+    const LW = 0.009;
+    const BW = 0.024,
+      BH = 0.05;
+    for (const e of [0, n - 1]) ends.push({ x: P[e * 2], z: P[e * 2 + 1], yl: Y[e * NO], yr: Y[e * NO + NO - 1], yc: Y[e * NO + 4], gl: gAt(e, RH.HALF), gr: gAt(e, -RH.HALF), gc: gAt(e, 0), road: true });
+    for (let i = 0; i + 1 < n; i++) {
+      const j = i + 1;
+      const ax = P[i * 2],
+        az = P[i * 2 + 1],
+        bx = P[j * 2],
+        bz = P[j * 2 + 1];
+      const L = Math.hypot(bx - ax, bz - az);
+      if (L < 1e-4 || L > 3) continue;
+      far.push(ax, Y[i * NO + 4] + 0.02, az, bx, Y[j * NO + 4] + 0.02, bz);
+      // the surface, band by band across
+      for (let k = 0; k + 1 < NO; k++) {
+        const oa = O[k],
+          ob = O[k + 1];
+        const col = Math.abs(oa) > RH.CW - 1e-3 || Math.abs(ob) > RH.CW - 1e-3 ? C.shoulder : Math.abs(oa) <= RH.MED + 1e-3 && Math.abs(ob) <= RH.MED + 1e-3 ? C.median : C.asphalt;
+        E.quad(X(i, oa, Y[i * NO + k]), X(j, oa, Y[j * NO + k]), X(j, ob, Y[j * NO + k + 1]), X(i, ob, Y[i * NO + k + 1]), col);
+      }
+      // a concrete face from each edge down into the ground (seen where the
+      // deck rides on a bank over a dip or across a slope)
+      for (const s of [1, -1]) {
+        const o = s * RH.HALF;
+        const ya = yAt(i, o),
+          yb = yAt(j, o);
+        const fa = Math.min(gAt(i, o) - 0.06, ya - 0.03),
+          fb = Math.min(gAt(j, o) - 0.06, yb - 0.03);
+        E.quad(X(i, o, fa), X(j, o, fb), X(j, o, yb), X(i, o, ya), C.face);
+      }
+      const runA = F.dE[i] >= RH.NECK + RH.END,
+        runB = F.dE[j] >= RH.NECK + RH.END;
+      // the median barrier (out on the run only), a sloped nose at each end
+      const barA = F.dE[i] >= RH.NECK + RH.END * 0.8,
+        barB = F.dE[j] >= RH.NECK + RH.END * 0.8;
+      if (barA && barB) {
+        const ya = yAt(i, 0),
+          yb = yAt(j, 0);
+        const T = (k, o, up) => X(k, o, (k === i ? ya : yb) + up);
+        E.quad(T(i, BW * 0.6, BH), T(j, BW * 0.6, BH), T(j, -BW * 0.6, BH), T(i, -BW * 0.6, BH), C.barrier);
+        for (const s of [1, -1]) E.quad(T(i, s * BW, 0), T(j, s * BW, 0), T(j, s * BW * 0.6, BH), T(i, s * BW * 0.6, BH), C.barrier2);
+      } else if (barA !== barB) {
+        // (the nose: the barrier's top slopes down to the median over this step)
+        const k0 = barA ? i : j,
+          k1 = barA ? j : i;
+        const y0 = yAt(k0, 0),
+          y1 = yAt(k1, 0);
+        const T = (k, o, up) => X(k, o, (k === k0 ? y0 : y1) + up);
+        E.quad(T(k0, BW * 0.6, BH), T(k1, 0, 0.004), T(k1, 0, 0.004), T(k0, -BW * 0.6, BH), C.barrier);
+        for (const s of [1, -1]) E.quad(T(k0, s * BW, 0), T(k1, 0, 0.004), T(k1, 0, 0.004), T(k0, s * BW * 0.6, BH), C.barrier2);
+      }
+      // the markings, a hair over the surface: white edge lines (out to the
+      // street at each end, flaring with the taper), yellow lines along the
+      // median and dashed lane lines out on the run
+      const M = (o, w2, col) => E.quad(D(i, o + w2, 0.003), D(j, o + w2, 0.003), D(j, o - w2, 0.003), D(i, o - w2, 0.003), col);
+      for (const s of [1, -1]) M(s * (RH.CW - 0.02), LW, C.white);
+      if (runA && runB) {
+        for (const s of [1, -1]) M(s * (RH.MED + 0.018), LW * 0.9, C.yellow);
+        if (i % 3 === 0) for (const s of [1, -1]) M(s * RH.LANE, LW * 0.8, C.white);
+      }
+    }
+  }
   _subGeo() {
     if (this._sub) return this._sub;
     const g = new GeoBuilder(7);
@@ -1436,6 +1557,12 @@ export class InfraRenderer {
     // towns are read once per rebuild)
     this._towns = null;
     for (const l of civ.powerLines?.() || []) take(l._gk || (l._gk = 'p' + powKey(l)), this._powGeo, l, l.pts[0], l.pts[1], () => this._powerPart(l), l.pts);
+    // (round 45) the highways between towns
+    for (const h of civ.roadHighways?.() || []) {
+      const P = h.pts,
+        m = (P.length >> 2) << 1;
+      take(h._gk || (h._gk = 'h' + rhKey(h)), this._rhGeo, h, P[m], P[m + 1], () => this._roadHwPart(h), P);
+    }
     missing.sort((a, b) => a.d - b.d);
     let emitted = 0;
     this._pend = false;
@@ -1456,7 +1583,7 @@ export class InfraRenderer {
     // (parts no longer wanted are dropped, unless a waiting chunk still draws them)
     const keep = new Set();
     for (const ck of wait) for (const p of this._chunks.get(ck)?.parts || []) keep.add(p);
-    for (const map of [this._segGeo, this._powGeo]) for (const [k, p] of map) if (!used.has(k) && !keep.has(p)) map.delete(k);
+    for (const map of [this._segGeo, this._powGeo, this._rhGeo]) for (const [k, p] of map) if (!used.has(k) && !keep.has(p)) map.delete(k);
     // the chunks whose parts changed are joined again
     let changed = 0;
     for (const [ck, L] of want) {
@@ -1717,6 +1844,14 @@ export class InfraRenderer {
       for (const l of civ.powerLines?.() || [])
         if (this._touchedPts(l.pts, C) || this._touchedPts(l.pylons, C)) {
           l._redraw = true;
+          dirty = true;
+        }
+      // (round 45) a highway between towns follows the new ground
+      for (const h of civ.roadHighways?.() || [])
+        if (this._touchedPts(h.pts, C)) {
+          civ.roadHwRelevel?.(h);
+          h._redraw = true;
+          h._gk = null;
           dirty = true;
         }
       C.clear();

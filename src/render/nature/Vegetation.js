@@ -1082,6 +1082,9 @@ export class Vegetation {
       for (let i = 0; i < P.length; i += 7) sig = (Math.imul(sig, 31) + ((P[i] * 64) | 0)) | 0;
       if (hw) for (let i = 0; i < hw.length; i += 3) sig = (Math.imul(sig, 7) + (hw[i] ? 1 : 0)) | 0;
     }
+    // (round 45) and the highways between towns (civ.roadHighways)
+    const rhs = civ.roadHighways?.() || [];
+    for (const h of rhs) sig = (Math.imul(sig, 31) + h.id * 7 + h.pts.length) | 0;
     if (this._hwMask && sig === this._hwSig) return;
     this._hwSig = sig;
     const world = this.world;
@@ -1111,6 +1114,21 @@ export class Vegetation {
                 dz = Math.max(y - z, 0, z - y - 1);
               if (dx * dx + dz * dz <= R * R) m[y * W + xx] = 1;
             }
+      }
+    }
+    for (const h of rhs) {
+      const P = h.pts;
+      const R2 = 0.58 + 0.7;
+      for (let i = 0; i + 1 < P.length; i += 2) {
+        const x = P[i],
+          z = P[i + 1];
+        for (let y = Math.floor(z - R2); y <= Math.floor(z + R2); y++)
+          for (let xx = Math.floor(x - R2); xx <= Math.floor(x + R2); xx++) {
+            if (xx < 0 || y < 0 || xx >= W || y >= H) continue;
+            const dx = Math.max(xx - x, 0, x - xx - 1),
+              dz = Math.max(y - z, 0, z - y - 1);
+            if (dx * dx + dz * dz <= R2 * R2) m[y * W + xx] = 1;
+          }
       }
     }
     const old = this._hwMask;

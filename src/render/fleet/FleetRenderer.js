@@ -11,7 +11,7 @@ import './airModels.js';
 import { VEHICLE, BUILDING } from '../../core/scale.js';
 import { SEA_LEVEL } from '../../world/constants.js';
 import { geoWrapOn } from '../../world/geo.js';
-import { hwPoint } from '../../sim/civ/modern.js';
+import { hwPoint, roadHwFrame, roadHwY, RH } from '../../sim/civ/modern.js';
 import { roadBoost, laneOffset } from '../../sim/fleet/traffic.js';
 
 // Draws game.fleet: every vessel, land vehicle, aircraft and rocket through
@@ -696,6 +696,29 @@ export class FleetRenderer {
           dz = C[j][1] - C[k][1],
           dl = Math.hypot(dx, dz) || 1;
         L.push(C[i][0], C[i][1], Y[i] + 0.004, dx / dl, dz / dl, seg.htun?.[i] ? 1 : 0);
+      }
+    }
+    // (round 45) the highways between towns: their deck across its width
+    // (cars keep to its lanes, either side of the median), as InfraRenderer
+    // draws it (modern.js roadHwY)
+    for (const h of civ?.roadHighways?.() || []) {
+      const F = roadHwFrame(h);
+      const P = h.pts,
+        n = P.length / 2;
+      for (let i = 0; i < n; i++) {
+        const j = Math.min(n - 1, i + 1),
+          k = Math.max(0, i - 1);
+        const dx = P[j * 2] - P[k * 2],
+          dz = P[j * 2 + 1] - P[k * 2 + 1],
+          dl = Math.hypot(dx, dz) || 1;
+        for (const o of [-RH.OUTER, -RH.INNER, 0, RH.INNER, RH.OUTER]) {
+          const x = P[i * 2] + F.Nx[i] * o * F.wf[i] * F.M[i],
+            z = P[i * 2 + 1] + F.Nz[i] * o * F.wf[i] * F.M[i];
+          const t = Math.floor(z) * W.w + Math.floor(x);
+          let L = M.get(t);
+          if (!L) M.set(t, (L = []));
+          L.push(x, z, roadHwY(W, h, i, o) + 0.004, dx / dl, dz / dl, 0);
+        }
       }
     }
     return M;
