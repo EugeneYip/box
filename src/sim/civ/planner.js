@@ -915,6 +915,7 @@ export const planner = {
         if (this.use[i] !== USE.ROAD || doors.has(i)) continue;
         if (w.building[i] >= 0) continue; // a bridge deck or a gate
         if (this.railMask?.[i] & 4) continue; // (round 41) a highway's end on its street
+        if (this._rhKeep?.has(i)) continue; // (round 45) a town-to-town highway's road and its ends
         const x = i % W,
           y = (i / W) | 0;
         if (Math.abs(x - hdx) <= 2 && Math.abs(y - hdz) <= 2) continue; // the square
@@ -962,7 +963,8 @@ export const planner = {
   // A road tile in a 2 x 2 block of road whose removal leaves its road
   // neighbours joined round it (the ring of eight about it holds them in one
   // run) is taken up: not a door's tile, not beside a building (its
-  // frontage), not on the square or the parade pad, not under a bridge.
+  // frontage), not on the square or the parade pad, not under a bridge,
+  // not a highway's road nor the street at its end (round 45, _rhKeep).
   _thinRoads(v, doors, isR) {
     const w = this.world;
     const W = w.w;
@@ -976,7 +978,7 @@ export const planner = {
     let n = 0;
     for (const i of v.roadTiles) {
       if (n >= 16) break;
-      if (use[i] !== USE.ROAD || doors.has(i) || w.building[i] >= 0 || this.keepClear?.[i]) continue;
+      if (use[i] !== USE.ROAD || doors.has(i) || w.building[i] >= 0 || this.keepClear?.[i] || this._rhKeep?.has(i)) continue;
       const x = i % W,
         y = (i / W) | 0;
       if (x < 1 || y < 1 || x >= W - 1 || y >= w.h - 1) continue;

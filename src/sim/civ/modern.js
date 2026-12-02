@@ -159,16 +159,15 @@ const HW_HALF = 0.45;
 // (MED), the line between each carriageway's two lanes (LANE), the lanes'
 // centres (inner, outer), the half width of the street an end tapers down
 // to over END tiles and keeps for its last NECK tiles (so it leaves its
-// street between the houses either side), the deck over the highest ground under it
-// (SKIN), the centre line's point spacing (STEP), the shortest highway
-// kept (MIN, tiles along its centre line), the most a realm lays (MAX),
-// the highest bank it rides on (FILL) and its grade (along); the survey's
-// steepest step across open ground (SLOPE, over a tile), its price on bare
-// rock (ROCK, half again on snow), the built-up middle of a town it passes
-// (OTHER, of its build radius) and its margin round the two towns (BOX);
-// the deepest cutting or bank its bed is graded to (CUT, at its centre
-// line) and the half width of that bed (BED: the ground level across
-// under the deck's whole width).
+// street between the houses either side), the deck over the ground under
+// it (SKIN), the centre line's point spacing (STEP), the shortest highway
+// kept (MIN, tiles along its centre line), the most a realm lays (MAX) and
+// its grade (along); the survey's steepest step across open ground
+// (SLOPE, over a tile), its price on bare rock (ROCK, half again on snow),
+// the built-up middle of a town it passes (OTHER, of its build radius) and
+// its margin round the two towns (BOX); the deepest cutting or bank its bed
+// is graded to (CUT, at its centre line) and the half width of that bed
+// (BED: the ground level across under the deck's whole width).
 export const RH = Object.freeze({
   HALF: 0.58,
   CW: 0.49,
@@ -183,7 +182,6 @@ export const RH = Object.freeze({
   STEP: 0.5,
   MIN: 12,
   MAX: 4,
-  FILL: 1.5 * 0.38 * BUILDING.scale,
   GRADE: 1 / 8,
   SLOPE: 1.2,
   CUT: 1,
@@ -1063,33 +1061,25 @@ export function roadHwY(w, h, i, o) {
   if (e > 0) y += (g + RH.SKIN - y) * e;
   return Math.max(y, g + RH.SKIN * 0.5);
 }
-// The levels of a highway between towns along centre line P (flat): over
-// the highest ground under its width at each point and halfway to the
-// next, eased along so it rides small bumps, and held to the road's grade
-// by banking the deck up over a dip (never cut down into a rise); each end
-// on the ground at its street. {ys} or, unless forced, {why}: 'fill' where
-// it would stand higher than RH.FILL over the ground beneath, 'ramp' where
-// an end cannot come down to its street at about the grade.
-function roadHwLevels(w, P, force = false) {
+// The levels of a laid highway between towns along centre line P (flat),
+// again after the ground under it moved (roadHwRelevel): over the highest
+// ground under its width at each point and halfway to the next, eased along
+// so it rides small bumps, and held to the road's grade by banking the deck
+// up over a dip (never cut down into a rise); each end on the ground at its
+// street. {ys}
+function roadHwLevels(w, P) {
   const n = P.length / 2;
   const F = roadHwFrame({ pts: P });
   const gmax = new Float32Array(n),
-    gmin = new Float32Array(n),
     gc = new Float32Array(n);
   const O = [0, RH.HALF * 0.5, -RH.HALF * 0.5, RH.HALF, -RH.HALF];
   for (let i = 0; i < n; i++) {
-    let hi = -Infinity,
-      lo = Infinity;
+    let hi = -Infinity;
     const at = [[P[i * 2], P[i * 2 + 1]]];
     if (i + 1 < n) at.push([(P[i * 2] + P[i * 2 + 2]) / 2, (P[i * 2 + 1] + P[i * 2 + 3]) / 2]);
     for (const [x, z] of at)
-      for (const o of O) {
-        const g = Math.max(w.heightAt(x + F.Nx[i] * o * F.wf[i], z + F.Nz[i] * o * F.wf[i]), SEA_LEVEL);
-        hi = Math.max(hi, g);
-        lo = Math.min(lo, g);
-      }
+      for (const o of O) hi = Math.max(hi, w.heightAt(x + F.Nx[i] * o * F.wf[i], z + F.Nz[i] * o * F.wf[i]), SEA_LEVEL);
     gmax[i] = hi;
-    gmin[i] = lo;
     gc[i] = Math.max(w.heightAt(P[i * 2], P[i * 2 + 1]), SEA_LEVEL);
   }
   const base = new Float32Array(n);
@@ -1106,11 +1096,6 @@ function roadHwLevels(w, P, force = false) {
   const step = (i) => Math.hypot(P[i * 2] - P[i * 2 - 2], P[i * 2 + 1] - P[i * 2 - 1]);
   for (let i = 1; i < n - 1; i++) y[i] = Math.max(y[i], y[i - 1] - RH.GRADE * step(i));
   for (let i = n - 2; i > 0; i--) y[i] = Math.max(y[i], y[i + 1] - RH.GRADE * step(i + 1));
-  if (!force) {
-    for (let i = 0; i < n; i++) if (y[i] - gmin[i] > RH.FILL) return { why: 'fill' };
-    // (an end standing a step under the deck behind it: a rise right at the street)
-    for (let i = 1; i < n; i++) if (Math.abs(y[i] - y[i - 1]) > RH.GRADE * 1.8 * step(i) + 0.02) return { why: i < 4 || i > n - 5 ? 'ramp' : 'grade' };
-  }
   return { ys: y };
 }
 // (round 45) The graded bed of a highway between towns along centre line P
@@ -1323,6 +1308,7 @@ export const modern = {
     this.roadHw = [];
     this.hwRoadMask = null;
     this._rhTile = null;
+    this._rhKeep = null;
     civPathGReset();
   },
 
@@ -4506,18 +4492,27 @@ export const modern = {
     }
     h.graded = touched;
   },
-  // the strip mask (no building, field or tree on a highway's deck) and the
-  // map from each road tile to its highway and nearest centre point
+  // the strip mask (no building, field or tree on a highway's deck), the
+  // map from each road tile to its highway and nearest centre point, and
+  // the road a town's street tidying leaves (_rhKeep: the highway's own
+  // road and the street round each end, so an end stays on its street)
   _roadHwMaps() {
     const w = this.world;
     const N = w.size;
     if (!this.hwRoadMask || this.hwRoadMask.length !== N) this.hwRoadMask = new Uint8Array(N);
     else this.hwRoadMask.fill(0);
     const M = (this._rhTile = new Map());
+    const K = (this._rhKeep = new Set());
     for (const h of this.roadHw || []) {
       for (const t of h.tiles) this.hwRoadMask[t] = 1;
       const P = h.pts,
         n = P.length / 2;
+      for (const t of h.road) K.add(t);
+      for (const e of [0, n - 1]) {
+        const ex = Math.floor(P[e * 2]),
+          ez = Math.floor(P[e * 2 + 1]);
+        for (let oz = -1; oz <= 1; oz++) for (let ox = -1; ox <= 1; ox++) if (w.inBounds(ex + ox, ez + oz)) K.add((ez + oz) * w.w + ex + ox);
+      }
       for (const t of h.road) {
         const x = (t % w.w) + 0.5,
           z = ((t / w.w) | 0) + 0.5;
@@ -4550,7 +4545,7 @@ export const modern = {
   // the ground under highways changed: their levels again (InfraRenderer's
   // edits); never refused, the deck follows the new ground
   roadHwRelevel(h) {
-    const r = roadHwLevels(this.world, h.pts, true);
+    const r = roadHwLevels(this.world, h.pts);
     h.ys = r.ys;
   },
   // ------------------------------------------------------------ power lines
