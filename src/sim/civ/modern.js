@@ -165,7 +165,10 @@ const HW_HALF = 0.45;
 // the highest bank it rides on (FILL) and its grade (along); the survey's
 // steepest step across open ground (SLOPE, over a tile), its price on bare
 // rock (ROCK, half again on snow), the built-up middle of a town it passes
-// (OTHER, of its build radius) and its margin round the two towns (BOX).
+// (OTHER, of its build radius) and its margin round the two towns (BOX);
+// the deepest cutting or bank its bed is graded to (CUT, at its centre
+// line) and the half width of that bed (BED: the ground level across
+// under the deck's whole width).
 export const RH = Object.freeze({
   HALF: 0.58,
   CW: 0.49,
@@ -182,7 +185,9 @@ export const RH = Object.freeze({
   MAX: 4,
   FILL: 1.5 * 0.38 * BUILDING.scale,
   GRADE: 1 / 8,
-  SLOPE: 0.45,
+  SLOPE: 1.2,
+  CUT: 1,
+  BED: 1.15,
   ROCK: 3,
   OTHER: 0.6,
   BOX: 30,
@@ -1107,6 +1112,49 @@ function roadHwLevels(w, P, force = false) {
     for (let i = 1; i < n; i++) if (Math.abs(y[i] - y[i - 1]) > RH.GRADE * 1.8 * step(i) + 0.02) return { why: i < 4 || i > n - 5 ? 'ramp' : 'grade' };
   }
   return { ys: y };
+}
+// (round 45) The graded bed of a highway between towns along centre line P
+// (flat): the ground along it eased, held to the road's grade, each end at
+// its street's ground; the ground under it is then cut or banked to that
+// level (_roadHwGrade). {ys (the deck's levels), bed (the ground's)} or {why}:
+// 'grade' where it cannot keep to the grade between its ends, 'cut' where
+// its bed would lie deeper or higher than RH.CUT off the ground at its
+// centre (half again under its edges).
+function roadHwBed(w, P) {
+  const n = P.length / 2;
+  const F = roadHwFrame({ pts: P });
+  const gc = new Float32Array(n);
+  for (let i = 0; i < n; i++) gc[i] = Math.max(w.heightAt(P[i * 2], P[i * 2 + 1]), SEA_LEVEL + 0.05);
+  let y = Float32Array.from(gc);
+  for (let pass = 0; pass < 10; pass++) {
+    const y2 = Float32Array.from(y);
+    for (let i = 1; i + 1 < n; i++) y2[i] = (y[i - 1] + 2 * y[i] + y[i + 1]) / 4;
+    y = y2;
+  }
+  y[0] = gc[0];
+  y[n - 1] = gc[n - 1];
+  const step = (i) => Math.hypot(P[i * 2] - P[i * 2 - 2], P[i * 2 + 1] - P[i * 2 - 1]);
+  for (let it = 0; it < 6; it++) {
+    for (let i = 1; i < n - 1; i++) {
+      const g = RH.GRADE * step(i);
+      y[i] = Math.min(y[i - 1] + g, Math.max(y[i - 1] - g, y[i]));
+    }
+    for (let i = n - 2; i > 0; i--) {
+      const g = RH.GRADE * step(i + 1);
+      y[i] = Math.min(y[i + 1] + g, Math.max(y[i + 1] - g, y[i]));
+    }
+  }
+  for (let i = 1; i < n; i++) if (Math.abs(y[i] - y[i - 1]) > RH.GRADE * 1.15 * step(i) + 0.005) return { why: 'grade' };
+  for (let i = 0; i < n; i++) {
+    if (Math.abs(y[i] - gc[i]) > RH.CUT) return { why: 'cut' };
+    for (const o of [-RH.BED, RH.BED]) {
+      const g = Math.max(w.heightAt(P[i * 2] + F.Nx[i] * o * F.wf[i], P[i * 2 + 1] + F.Nz[i] * o * F.wf[i]), SEA_LEVEL);
+      if (Math.abs(y[i] - g) > RH.CUT * 1.5) return { why: 'cut' };
+    }
+  }
+  const ys = new Float32Array(n);
+  for (let i = 0; i < n; i++) ys[i] = y[i] + RH.SKIN;
+  return { ys, bed: y };
 }
 // the highway's centre beside point i of a track
 export function hwPoint(P, i) {
@@ -4120,20 +4168,19 @@ export const modern = {
     const RA = this._pavedRadius(A),
       RB = this._pavedRadius(B);
     const d2 = (v, i) => ((i % W) + 0.5 - v.cx) ** 2 + (((i / W) | 0) + 0.5 - v.cz) ** 2;
-    // a town's streets: every road laid within its paving (its own, and the
-    // roads out to its station, its fields and the next town), never
-    // another highway's
+    // a town's streets: the roads within its paving joined edge to edge to
+    // its own (the roads out to its station, its fields and the next town
+    // among them), never another highway's
     const streets = (v, R) => {
       const S = new Set();
-      const x0 = Math.max(0, Math.floor(v.cx - R)),
-        x1 = Math.min(W - 1, Math.ceil(v.cx + R)),
-        z0 = Math.max(0, Math.floor(v.cz - R)),
-        z1 = Math.min(H - 1, Math.ceil(v.cz + R));
-      for (let z = z0; z <= z1; z++)
-        for (let x = x0; x <= x1; x++) {
-          const i = z * W + x;
-          if (use[i] === USE.ROAD && d2(v, i) <= R * R && w.height[i] >= SEA_LEVEL + 0.02 && !this._rhTile?.has(i) && !this.hwRoadMask?.[i] && !(this.railMask?.[i] & 4)) S.add(i);
-        }
+      const ok = (i) => use[i] === USE.ROAD && d2(v, i) <= R * R && w.height[i] >= SEA_LEVEL + 0.02 && !this._rhTile?.has(i) && !this.hwRoadMask?.[i] && !(this.railMask?.[i] & 4);
+      const st = [];
+      for (const i of v.roadTiles) if (!S.has(i) && ok(i)) S.add(i), st.push(i);
+      while (st.length) {
+        const i = st.pop();
+        const x = i % W;
+        for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (j >= 0 && j < w.size && !S.has(j) && ok(j)) S.add(j), st.push(j);
+      }
       return S;
     };
     const Aset = streets(A, RA),
@@ -4214,7 +4261,12 @@ export const modern = {
         for (let dx = -1; dx <= 1; dx++) {
           if (!dx && !dz) continue;
           const j = i + dz * W + dx;
-          if ((!dx || !dz) && ((blocked(use[j]) && !nr) || hm?.[j] || rm?.[j] & 4)) return Infinity;
+          if (!dx || !dz) {
+            if ((blocked(use[j]) && !nr) || hm?.[j] || rm?.[j] & 4) return Infinity;
+            // (nor its edge over a square, a parade pad, an airport's ground
+            // or the water, but where it meets its street)
+            if (!nr && !ST.has(j) && (kc?.[j] || az?.[j] || ht[j] < SEA_LEVEL + 0.03)) return Infinity;
+          }
           if (ht[j] < SEA_LEVEL + 0.05) c += 1.5;
           if (!dx || !dz) sl = Math.max(sl, Math.abs(ht[j] - ht[i]));
         }
@@ -4266,9 +4318,9 @@ export const modern = {
     let len = 0;
     for (let i = 1; i < n; i++) len += Math.hypot(pts[i * 2] - pts[i * 2 - 2], pts[i * 2 + 1] - pts[i * 2 - 1]);
     if (len < RH.MIN) return { why: 'short' };
-    const lv = roadHwLevels(w, pts);
+    const lv = roadHwBed(w, pts);
     if (lv.why) return { why: lv.why };
-    return { pts: Float32Array.from(pts), ys: lv.ys, len, st: ST };
+    return { pts: Float32Array.from(pts), ys: lv.ys, bed: lv.bed, len, st: ST };
   },
   // The deck's strip along centre line P (flat): null when clear, else why
   // not ('lot': over a building, a ruin, a square, an airport's zone,
@@ -4378,12 +4430,81 @@ export const modern = {
       }
       h.tiles.push(t);
     }
+    if (r.bed) this._roadHwGrade(h, r.bed, r.st);
     this.roadHw.push(h);
     this._roadHwMaps();
     this.fieldVersion++;
     this.infraVersion++;
     this._firstUse(k, 'highway', { x: P[(n >> 1) * 2], z: P[(n >> 1) * 2 + 1] });
     return h;
+  },
+  // Grade the ground under highway h to its bed (levels at its centre
+  // line's points): every tile within RH.BED of the line set to the level of
+  // its nearest point, so the ground lies level across under the deck's
+  // whole width, and the ring beyond eased half way, as a building's site
+  // is (planner.js _flatten); never a building's, a ruin's or a quarry's
+  // tile or one beside it, a railway's, a square, the water, another
+  // highway's or the two towns' own streets
+  _roadHwGrade(h, bed, streets) {
+    const w = this.world;
+    const W = w.w;
+    const P = h.pts,
+      n = P.length / 2;
+    let x0 = Infinity,
+      x1 = -Infinity,
+      z0 = Infinity,
+      z1 = -Infinity;
+    for (let i = 0; i < n; i++) {
+      x0 = Math.min(x0, P[i * 2]);
+      x1 = Math.max(x1, P[i * 2]);
+      z0 = Math.min(z0, P[i * 2 + 1]);
+      z1 = Math.max(z1, P[i * 2 + 1]);
+    }
+    const R2 = RH.BED + 0.9;
+    x0 = Math.max(1, Math.floor(x0 - R2));
+    x1 = Math.min(W - 2, Math.ceil(x1 + R2));
+    z0 = Math.max(1, Math.floor(z0 - R2));
+    z1 = Math.min(w.h - 2, Math.ceil(z1 + R2));
+    const hard = (t) => {
+      const u = this.use[t];
+      return u === USE.BUILDING || u === USE.RUIN || u === USE.QUARRY;
+    };
+    const keep = (t) => {
+      if (this.railMask?.[t] || this.keepClear?.[t] || this.hwRoadMask?.[t] || streets?.has(t) || w.height[t] < SEA_LEVEL + 0.05) return true;
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (hard(t + dz * W + dx)) return true;
+      return false;
+    };
+    let touched = 0;
+    for (let z = z0; z <= z1; z++)
+      for (let x = x0; x <= x1; x++) {
+        const t = z * W + x;
+        const cx = x + 0.5,
+          cz = z + 0.5;
+        // the nearest point of the centre line (on its segments)
+        let bd = Infinity,
+          by = 0;
+        for (let i = 0; i + 1 < n; i++) {
+          const ax = P[i * 2],
+            az = P[i * 2 + 1],
+            dx = P[i * 2 + 2] - ax,
+            dz = P[i * 2 + 3] - az;
+          const L2 = dx * dx + dz * dz || 1;
+          const f = Math.max(0, Math.min(1, ((cx - ax) * dx + (cz - az) * dz) / L2));
+          const d = (cx - ax - dx * f) ** 2 + (cz - az - dz * f) ** 2;
+          if (d < bd) (bd = d), (by = bed[i] + (bed[i + 1] - bed[i]) * f);
+        }
+        if (bd > R2 * R2 || keep(t)) continue;
+        const k = bd <= RH.BED * RH.BED ? 1 : 0.5;
+        const v = Math.max(SEA_LEVEL + 0.05, w.height[t] + (by - w.height[t]) * k);
+        if (Math.abs(v - w.height[t]) < 0.005) continue;
+        w.height[t] = v;
+        touched++;
+      }
+    if (touched) {
+      w.markDirty('height', x0, z0, x1, z1);
+      this._heightTouched?.(x0 - 1, z0 - 1, x1 + 1, z1 + 1);
+    }
+    h.graded = touched;
   },
   // the strip mask (no building, field or tree on a highway's deck) and the
   // map from each road tile to its highway and nearest centre point
