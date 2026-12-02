@@ -25,7 +25,9 @@ async function boot() {
   const slot = takePendingLoad();
   if (slot) {
     try {
+      const t0 = performance.now();
       const snap = await readPendingSnapshot(slot);
+      snap.timing = { readMs: Math.round(performance.now() - t0) }; // (read, uncompress, parse)
       const s = snap.summary;
       Object.assign(params, {
         seed: s.seed,

@@ -34,6 +34,7 @@ import { CLASSES, classIds, statics } from './registry.js';
 // (renderers, event handlers) stays connected; everything else is rebuilt.
 
 // fields never saved: per-creature render state the unit renderer makes again
+// (and any field named "__name": a runtime cache, made again when wanted)
 const SKIP_KEYS = new Set(['_rs', '_rm']);
 // per root: fields that hold set pieces with their own scene objects (the
 // meteor or tornado in flight); they are not saved and the live list stays
@@ -89,6 +90,23 @@ function externals(game, roots) {
   return map;
 }
 
+// One object being written: its value, its output array and how far along.
+class Frame {
+  constructor(v, out, t, n, keys = null, list = null, skip = null) {
+    this.v = v;
+    this.out = out;
+    this.t = t; // 1 array, 2 object (plain or class), 4 Map, 5 Set
+    this.n = n;
+    this.i = 0;
+    this.keys = keys;
+    this.list = list;
+    this.skip = skip;
+  }
+}
+
+// Writes the snapshot. The walk keeps its own stack, so it can stop at any
+// point and go on in the next frame (run(deadline)): the simulation holds
+// still in between (game.saveHold), so the objects do not move under it.
 export class Encoder {
   constructor(game) {
     this.game = game;
@@ -101,12 +119,15 @@ export class Encoder {
     this.cls = classIds();
     this.st = statics().byObj;
     this.warn = new Map();
-    this.depth = 0;
-    this.later = []; // [[id, obj]]
+    this.later = []; // [[id, obj]] put off by deep chains
     this.laterOut = [];
     this.roots = saveRoots(game);
     this.ext = externals(game, this.roots);
     this.out = [];
+    this.stack = [];
+    this.cur = null; // {root index | later id, frame}
+    this.ri = 0;
+    this.ops = 0;
     for (const [, v] of this.roots) this.ids.set(v, this.n++);
   }
 
@@ -114,24 +135,68 @@ export class Encoder {
     this.warn.set(msg, (this.warn.get(msg) || 0) + 1);
   }
 
-  // Write root i (0-based). Returns the time it took (ms).
-  root(i) {
-    const t0 = performance.now();
-    const [name, obj] = this.roots[i];
-    const skip = TRANSIENT[name];
-    this.out[i] = [name, this.body(obj, skip)];
-    return performance.now() - t0;
-  }
-  // The bodies put off by deep chains (after every root is written).
-  flushLater() {
-    while (this.later.length) {
-      const batch = this.later;
-      this.later = [];
-      for (const [id, obj] of batch) this.laterOut.push([id, this.body(obj)]);
-    }
-  }
   result() {
     return { v: 1, roots: this.out, later: this.laterOut, shapes: this.shapes };
+  }
+
+  // Work until `deadline` (performance.now()). -> true once everything is written.
+  run(deadline = Infinity) {
+    const S = this.stack;
+    for (;;) {
+      if (!S.length) {
+        const c = this.cur;
+        if (c) {
+          if (c.root != null) this.out[c.root] = [this.roots[c.root][0], c.out];
+          else this.laterOut.push([c.id, c.out]);
+          this.cur = null;
+        }
+        if (this.ri < this.roots.length) {
+          const i = this.ri++;
+          const [name, obj] = this.roots[i];
+          const f = this.frame(obj, TRANSIENT[name] || null);
+          if (f instanceof Frame) {
+            this.cur = { root: i, out: f.out };
+            S.push(f);
+          } else this.out[i] = [name, f];
+          continue;
+        }
+        if (this.later.length) {
+          const [id, obj] = this.later.shift();
+          const f = this.frame(obj, null);
+          this.cur = { id, out: f instanceof Frame ? f.out : f };
+          if (f instanceof Frame) S.push(f);
+          continue;
+        }
+        return true;
+      }
+      if ((++this.ops & 63) === 0 && performance.now() > deadline) return false;
+      const f = S[S.length - 1];
+      if (f.i >= f.n) {
+        S.pop();
+        continue;
+      }
+      const i = f.i++;
+      let v;
+      if (f.t === 2) {
+        const k = f.keys[i];
+        if (SKIP_KEYS.has(k)) {
+          f.out.push(null);
+          continue;
+        }
+        // "__name": a runtime cache (rebuilt when wanted); set pieces in flight
+        if ((k.charCodeAt(0) === 95 && k.charCodeAt(1) === 95) || (f.skip && f.skip.includes(k))) {
+          f.out.push([10]);
+          continue;
+        }
+        v = f.v[k];
+      } else if (f.t === 1) v = f.v[i];
+      else v = f.list[i];
+      const r = this.val(v);
+      if (r instanceof Frame) {
+        f.out.push(r.out);
+        S.push(r);
+      } else f.out.push(r);
+    }
   }
 
   shape(keys) {
@@ -157,7 +222,8 @@ export class Encoder {
     return node.id;
   }
 
-  enc(v) {
+  // A value: a JSON primitive or token, or a Frame for an object to walk.
+  val(v) {
     switch (typeof v) {
       case 'number':
         return v === v && v !== Infinity && v !== -Infinity ? v : [11, v !== v ? 0 : v > 0 ? 1 : 2];
@@ -180,23 +246,17 @@ export class Encoder {
     if (ex !== undefined) return [7, ex];
     const sp = this.st.get(v);
     if (sp !== undefined) return [8, sp];
-    if (this.depth > DEPTH_MAX) return this.defer(v);
-    this.depth++;
-    try {
-      return this.body(v);
-    } finally {
-      this.depth--;
+    if (this.stack.length > DEPTH_MAX) {
+      const k = this.kind(v);
+      if (k) {
+        this.ids.set(v, this.n++);
+        this.later.push([k[1], v]);
+        return k;
+      }
     }
+    return this.frame(v, null);
   }
 
-  defer(v) {
-    const kind = this.kind(v);
-    if (kind == null) return this.body(v); // (a value with no shell: written here)
-    const id = this.n++;
-    this.ids.set(v, id);
-    this.later.push([id, v]);
-    return kind;
-  }
   // the shell a deferred object needs before its body is read: [16, id, tag, class]
   kind(v) {
     const id = this.n;
@@ -211,63 +271,51 @@ export class Encoder {
     return null;
   }
 
-  // An object's own body. A root (or a deferred object) already has its id.
-  body(v, skip = null) {
+  // Start an object: its id, the head of its output, a Frame for its contents
+  // (or the whole value when it has none to walk). A root (or a deferred
+  // object) already has its id.
+  frame(v, skip) {
     if (Array.isArray(v)) {
       if (!this.ids.has(v)) this.ids.set(v, this.n++);
-      const n = v.length;
-      const out = new Array(n + 1);
-      out[0] = 1;
-      for (let i = 0; i < n; i++) out[i + 1] = this.enc(v[i]);
-      return out;
+      return new Frame(v, [1], 1, v.length);
     }
     const C = v.constructor;
-    if (typedCode.has(C)) {
+    const code = typedCode.get(C);
+    if (code !== undefined) {
       if (!this.ids.has(v)) this.ids.set(v, this.n++);
-      const code = typedCode.get(C);
-      let bytes;
-      if (C === ArrayBuffer) bytes = new Uint8Array(v.slice(0));
-      else bytes = new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      const bytes = C === ArrayBuffer ? new Uint8Array(v.slice(0)) : new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
       this.blobs.push(bytes);
       this.blobBytes += bytes.byteLength;
       return [6, code, this.blobs.length - 1];
     }
     if (C === Map) {
       if (!this.ids.has(v)) this.ids.set(v, this.n++);
-      const out = [4];
-      for (const [k, x] of v) out.push(this.enc(k), this.enc(x));
-      return out;
+      const list = [];
+      for (const [k, x] of v) list.push(k, x);
+      return new Frame(v, [4], 4, list.length, null, list);
     }
     if (C === Set) {
       if (!this.ids.has(v)) this.ids.set(v, this.n++);
-      const out = [5];
-      for (const x of v) out.push(this.enc(x));
-      return out;
+      const list = [...v];
+      return new Frame(v, [5], 5, list.length, null, list);
     }
     if (C === Date) return [13, v.getTime()];
-    let tag, cid;
-    if (C === Object) tag = 2;
-    else if (Object.getPrototypeOf(v) === null) tag = 15;
+    let out;
+    if (C === Object) out = [2, 0];
+    else if (Object.getPrototypeOf(v) === null) out = [15, 0];
     else {
       if (isSceneObject(v) || (typeof Node !== 'undefined' && v instanceof Node) || C === WeakMap || C === WeakSet || C === Promise || (typeof WeakRef !== 'undefined' && C === WeakRef)) return [10];
-      cid = this.cls.get(C);
+      const cid = this.cls.get(C);
       if (!cid) {
         this.note('unsaved class ' + (C?.name || '?'));
         return null;
       }
-      tag = 3;
+      out = [3, cid, 0];
     }
     if (!this.ids.has(v)) this.ids.set(v, this.n++);
     const keys = Object.keys(v);
-    const sid = this.shape(keys);
-    const out = tag === 3 ? [3, cid, sid] : [tag, sid];
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (SKIP_KEYS.has(k)) out.push(null);
-      else if (skip && skip.includes(k)) out.push([10]);
-      else out.push(this.enc(v[k]));
-    }
-    return out;
+    out[out.length - 1] = this.shape(keys);
+    return new Frame(v, out, 2, keys.length, keys, null, skip);
   }
 }
 

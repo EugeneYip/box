@@ -161,7 +161,7 @@ export class Game {
       this.civ.seedInitial?.(params.civs);
       this.units.seedInitial?.();
     }
-    this.loadedFrom = snap ? snap.summary : null;
+    this.loadedFrom = snap ? { ...snap.summary, thumb: undefined, timing: snap.timing } : null;
     this.saves = new SaveManager(this);
   }
 

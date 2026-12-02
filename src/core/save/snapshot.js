@@ -1,5 +1,5 @@
 import { Encoder, Decoder } from './serializer.js';
-import { FORMAT, packPayload, packFile, unpackFile, SaveError } from './format.js';
+import { FORMAT, JsonWriter, packPayload, packFile, unpackFile, SaveError } from './format.js';
 import { itemSeq, setItemSeq } from '../../sim/units/items.js';
 import { earthRegion } from '../../world/data/regions.js';
 import { EARTH_SIZES, WORLD_SIZES } from '../params.js';
@@ -74,47 +74,62 @@ function extraState(game) {
   };
 }
 
-// Snapshot the game. step(fn) runs each slice of the work; the caller may
-// put a frame between slices (SaveManager). The simulation must not tick
-// until `onEncoded` has run (after that the work is on copies).
-// -> { summary, bytes (Uint8Array, the .wsave file), stats }
-export async function capture(game, { step = (fn) => fn(), onEncoded = null, thumb = null } = {}) {
+// Snapshot the game, a slice at a time: each slice runs up to `slice` ms,
+// then `wait()` gives the frame back (SaveManager); with no wait it runs at
+// once. The simulation must not tick until `onEncoded` has run (after that
+// the work is on copies).
+// -> { summary, blob (the .wsave file), stats }
+export async function capture(game, { slice = 12, wait = null, onEncoded = null, thumb = null } = {}) {
   const t0 = performance.now();
   const slices = [];
-  const run = async (name, fn) => {
-    const a = performance.now();
-    const r = await step(fn);
-    slices.push([name, Math.round(performance.now() - a)]);
-    return r;
+  const budget = wait ? slice : Infinity;
+  // run(deadline) until it says done; each slice's own main-thread time is
+  // kept (the frames between are not counted)
+  const sliced = async (name, job) => {
+    for (;;) {
+      const a = performance.now();
+      const done = job(a + budget);
+      slices.push([name, Math.round((performance.now() - a) * 10) / 10]);
+      if (done) return;
+      await wait();
+    }
   };
   const summary = summarize(game);
   if (thumb) summary.thumb = thumb;
   const E = new Encoder(game);
-  for (let i = 0; i < E.roots.length; i++) await run(E.roots[i][0], () => E.root(i));
-  await run('later', () => E.flushLater());
+  await sliced('walk', (d) => E.run(d));
   const extra = extraState(game);
-  const encodedMs = performance.now() - t0;
+  const holdMs = performance.now() - t0;
   onEncoded?.();
-  const parts = [];
-  for (let i = 0; i < E.out.length; i++) parts.push(await run('json:' + E.out[i][0], () => JSON.stringify(E.out[i])));
-  const head = await run('json:head', () => JSON.stringify({ v: 1, shapes: E.shapes, later: E.laterOut, extra, blobs: E.blobs.map((b) => b.byteLength) }));
-  const json = head.slice(0, -1) + ',"roots":[' + parts.join(',') + ']}';
-  const payload = await run('pack', () => packPayload(json, E.blobs));
+  if (wait) await wait();
+  const tree = E.result();
+  const W = new JsonWriter(tree.roots);
+  await sliced('json', (d) => W.run(d));
+  let json;
+  await sliced('join', () => {
+    json = '{"v":1,"shapes":' + JSON.stringify(tree.shapes) + ',"later":' + JSON.stringify(tree.later) + ',"extra":' + JSON.stringify(extra) + ',"roots":' + W.text() + '}';
+    return true;
+  });
+  let payload;
+  await sliced('pack', () => ((payload = packPayload(json, E.blobs)), true));
   const a = performance.now();
-  const bytes = await packFile(summary, payload);
+  const blob = await packFile(summary, payload);
   const zipMs = performance.now() - a;
   if (E.warn.size) console.warn('[save] not saved:', Object.fromEntries(E.warn));
   return {
     summary,
-    bytes,
+    blob,
     stats: {
-      encodedMs: Math.round(encodedMs),
+      holdMs: Math.round(holdMs), // the world held still this long (wall time)
+      workMs: Math.round(slices.reduce((n, s) => n + s[1], 0)), // main-thread time of every slice
       totalMs: Math.round(performance.now() - t0),
-      zipMs: Math.round(zipMs),
+      zipMs: Math.round(zipMs), // compression (the browser's streams, off the slices)
       maxSliceMs: Math.max(0, ...slices.map((s) => s[1])),
-      slices,
-      raw: payload.byteLength,
-      size: bytes.byteLength,
+      nSlices: slices.length,
+      slices: slices.length > 40 ? slices.filter((s) => s[1] >= 8) : slices,
+      json: json.length,
+      raw: payload.size,
+      size: blob.size,
       objects: E.n,
       warnings: Object.fromEntries(E.warn),
     },
@@ -135,15 +150,18 @@ export async function open(bytes) {
 // The world's grid goes back first: right after the land is grown and before
 // the terrain, water and plants are built from it (Game constructor).
 export function restoreWorld(game, snap) {
+  const t0 = performance.now();
   const D = new Decoder(game, snap.data, snap.blobs);
   snap.decoder = D;
   if (game.world.w !== snap.summary.w || game.world.h !== snap.summary.h) throw new SaveError('The saved world does not fit this map size.');
   D.bind({ world: game.world });
   D.root('world');
+  snap.timing = { ...(snap.timing || {}), worldMs: Math.round(performance.now() - t0) };
 }
 
 // Everything else, once every system exists (end of the Game constructor).
 export function restoreGame(game, snap) {
+  const t0 = performance.now();
   const D = snap.decoder;
   const roots = {
     world: game.world,
@@ -205,5 +223,7 @@ export function restoreGame(game, snap) {
   if (D.warn.size) console.warn('[save] load notes:', Object.fromEntries(D.warn));
   snap.decoder = null;
   snap.blobs = null;
-  game.events.emit('save:loaded', { summary: snap.summary });
+  snap.data = null;
+  snap.timing = { ...(snap.timing || {}), gameMs: Math.round(performance.now() - t0), warnings: Object.fromEntries(D.warn) };
+  game.events.emit('save:loaded', { summary: snap.summary, timing: snap.timing });
 }

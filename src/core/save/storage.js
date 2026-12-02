@@ -75,12 +75,12 @@ export async function getMeta(id) {
   return m;
 }
 
-// bytes: Uint8Array (the .wsave file); meta: the summary (+ thumb)
-export async function putSlot(id, meta, bytes) {
-  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+// file: the .wsave file (Blob or Uint8Array); meta: the summary (+ thumb)
+export async function putSlot(id, meta, file) {
+  const blob = file instanceof Blob ? file : new Blob([file], { type: 'application/octet-stream' });
   await tx(['meta', 'data'], 'readwrite', (t) => {
     t.objectStore('data').put(blob, id);
-    t.objectStore('meta').put({ ...meta, slot: id, bytes: bytes.byteLength }, id);
+    t.objectStore('meta').put({ ...meta, slot: id, bytes: blob.size }, id);
   });
 }
 

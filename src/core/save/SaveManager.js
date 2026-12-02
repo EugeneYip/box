@@ -22,6 +22,7 @@ const LOAD_KEY = 'worldseed.load';
 const LAST_KEY = 'worldseed.lastSlot';
 const ERR_KEY = 'worldseed.loadError';
 const BUSY_MS = 300;
+const SLICE_MS = 12; // main-thread work between two frames while saving
 const THUMB_W = 160,
   THUMB_H = 90;
 
@@ -193,21 +194,16 @@ export class SaveManager {
       const thumb = auto === 'hidden' ? this._thumb : await this.grabThumb();
       // the world holds still while it is written down
       g.saveHold = true;
-      // (a hidden page draws nothing: no frames to give back between slices)
+      // slices of SLICE_MS with a frame between (a hidden page draws
+      // nothing: there it runs straight through)
       const r = await capture(g, {
         thumb,
-        step:
-          auto === 'hidden'
-            ? (fn) => fn()
-            : async (fn) => {
-                const v = fn();
-                await nextFrame();
-                return v;
-              },
+        slice: SLICE_MS,
+        wait: auto === 'hidden' ? null : nextFrame,
         onEncoded: () => (g.saveHold = false),
       });
       g.saveHold = false;
-      await putSlot(slot, r.summary, r.bytes);
+      await putSlot(slot, r.summary, r.blob);
       this._savedT = g.time.total;
       if (slot === 'auto') this.playMs = 0;
       if (!auto) {
