@@ -1009,7 +1009,7 @@ function tanAt(P, i) {
 // smoothly, then a street's width for the last RH.NECK) and how far its cross-section has turned to lie on the ground
 // (ew: 0 out on the run, 1 at an end, where it meets its street flush).
 export function roadHwFrame(h) {
-  if (h._fr && h._fr.pts === h.pts) return h._fr;
+  if (h.__fr && h.__fr.pts === h.pts) return h.__fr;
   const P = h.pts,
     n = P.length / 2;
   const Nx = new Float32Array(n),
@@ -1045,7 +1045,7 @@ export function roadHwFrame(h) {
     wf[i] = s0 + (1 - s0) * s;
     ew[i] = 1 - s;
   }
-  return (h._fr = { pts: P, n, Nx, Nz, M, dE, wf, ew, len: L });
+  return (h.__fr = { pts: P, n, Nx, Nz, M, dE, wf, ew, len: L });
 }
 // The deck's level at point i of highway h, o across it (+ right, before
 // the taper): level across at h.ys[i] on the run, turning to lie on the ground
@@ -1307,8 +1307,8 @@ export const modern = {
     // (round 45) the highways between towns (_roadHwG)
     this.roadHw = [];
     this.hwRoadMask = null;
-    this._rhTile = null;
-    this._rhKeep = null;
+    this.__rhTile = null;
+    this.__rhKeep = null;
     civPathGReset();
   },
 
@@ -4077,7 +4077,7 @@ export const modern = {
   },
   // the highway whose road runs over tile t (its centre line's nearest point: {h, i}), or null
   roadHwAt(t) {
-    return this._rhTile?.get(t) || null;
+    return this.__rhTile?.get(t) || null;
   },
   _roadHw(k) {
     return runGen(this._roadHwG(k));
@@ -4159,7 +4159,7 @@ export const modern = {
     // among them), never another highway's
     const streets = (v, R) => {
       const S = new Set();
-      const ok = (i) => use[i] === USE.ROAD && d2(v, i) <= R * R && w.height[i] >= SEA_LEVEL + 0.02 && !this._rhTile?.has(i) && !this.hwRoadMask?.[i] && !(this.railMask?.[i] & 4);
+      const ok = (i) => use[i] === USE.ROAD && d2(v, i) <= R * R && w.height[i] >= SEA_LEVEL + 0.02 && !this.__rhTile?.has(i) && !this.hwRoadMask?.[i] && !(this.railMask?.[i] & 4);
       const st = [];
       for (const i of v.roadTiles) if (!S.has(i) && ok(i)) S.add(i), st.push(i);
       while (st.length) {
@@ -4494,15 +4494,15 @@ export const modern = {
   },
   // the strip mask (no building, field or tree on a highway's deck), the
   // map from each road tile to its highway and nearest centre point, and
-  // the road a town's street tidying leaves (_rhKeep: the highway's own
+  // the road a town's street tidying leaves (__rhKeep: the highway's own
   // road and the street round each end, so an end stays on its street)
   _roadHwMaps() {
     const w = this.world;
     const N = w.size;
     if (!this.hwRoadMask || this.hwRoadMask.length !== N) this.hwRoadMask = new Uint8Array(N);
     else this.hwRoadMask.fill(0);
-    const M = (this._rhTile = new Map());
-    const K = (this._rhKeep = new Set());
+    const M = (this.__rhTile = new Map());
+    const K = (this.__rhKeep = new Set());
     for (const h of this.roadHw || []) {
       for (const t of h.tiles) this.hwRoadMask[t] = 1;
       const P = h.pts,
@@ -4525,6 +4525,13 @@ export const modern = {
         M.set(t, { h, i: bi });
       }
     }
+  },
+  // after a load (save and load): a survey under way is a generator, which
+  // a save does not hold, so it is dropped and asked again in its turn; the
+  // highway maps (runtime caches) are made again from the highways
+  _modernOnLoad() {
+    if (this._railRun && typeof this._railRun.gen?.next !== 'function') this._railRun = null;
+    this._roadHwMaps();
   },
   // highways whose towns are gone are taken up (their road stays)
   _roadHwPrune() {

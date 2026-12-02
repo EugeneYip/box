@@ -194,6 +194,7 @@ export class Civilization {
   // (a function, so not in the save) comes back at once
   onLoad() {
     for (const u of this.game.units?.list || []) if (u?.data?.civ && !u.data.hostile) u.data.hostile = (o) => this.hostileTo(u, o);
+    this._modernOnLoad?.(); // (round 45: the realm survey under way, the highway maps)
   }
 
   reset() {
