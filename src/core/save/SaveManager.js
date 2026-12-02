@@ -103,11 +103,14 @@ export class SaveManager {
       this.leaving = true;
       clearInterval(this._timer);
     });
-    // a load that failed on the way in says so once the world is up
+    // a load that failed on the way in says so once the world is up (and
+    // the boot splash, index.html, has faded away)
     const err = ss.get(ERR_KEY);
     if (err) {
       ss.set(ERR_KEY, null);
-      setTimeout(() => this.toast(err, 9000, true), 1200);
+      const t0 = Date.now();
+      const show = () => (document.getElementById('boot') && Date.now() - t0 < 30000 ? setTimeout(show, 250) : this.toast(err, 9000, true));
+      setTimeout(show, 800);
     }
   }
 
