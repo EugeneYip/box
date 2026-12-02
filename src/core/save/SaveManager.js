@@ -107,7 +107,7 @@ export class SaveManager {
     const err = ss.get(ERR_KEY);
     if (err) {
       ss.set(ERR_KEY, null);
-      setTimeout(() => this.toast(err, 6000, true), 1200);
+      setTimeout(() => this.toast(err, 9000, true), 1200);
     }
   }
 

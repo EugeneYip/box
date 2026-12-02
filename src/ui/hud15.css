@@ -228,8 +228,32 @@
     align-items: flex-start;
     gap: 1px;
   }
-  .ws-slot__acts {
+  /* the picture and the text side by side, the buttons (or the question)
+     across the whole card below them */
+  .ws-slot {
+    row-gap: 3px;
+  }
+  .ws-slot__info {
+    display: contents;
+  }
+  .ws-slot__thumb {
+    grid-row: 1 / span 3;
+    align-self: start;
+  }
+  .ws-slot__head,
+  .ws-slot__world,
+  .ws-slot__meta,
+  .ws-slot__warn {
+    grid-column: 2;
+    min-width: 0;
+  }
+  .ws-slot__acts,
+  .ws-slot__ask,
+  .ws-slot__busy {
     grid-column: 1 / -1;
+  }
+  .ws-slot__acts {
+    padding-top: 7px;
   }
   .ws-slot__world {
     font-size: 13px;

@@ -32,6 +32,8 @@ export function savePanel(ui) {
   const say = (text, kind = '') => {
     status.textContent = text || '';
     status.className = 'ws-saves__status' + (kind ? ' is-' + kind : '');
+    // (the list may be scrolled down to the slot that was used)
+    if (text && kind && status.isConnected) status.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
 
   // an inline question in a slot's card: [yes] [Cancel]
