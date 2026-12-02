@@ -27,6 +27,12 @@ const LA = ['Dawn', 'Ember', 'Frost', 'Storm', 'Star', 'Thorn', 'Ash', 'Gloam', 
 const LB = { weapon: ['brand', 'fang', 'reaver', 'song', 'bite', 'edge', 'call', 'wrath', 'cleaver', 'thorn', 'sunder', 'spite', 'claw', 'warden', 'howl', 'fall', 'mourn', 'breaker'], armor: ['ward', 'mantle', 'shell', 'aegis', 'hide', 'bulwark', 'veil', 'carapace', 'bastion', 'shroud'], tool: ['maker', 'wright', 'delver', 'hand', 'shaper', 'mender'], trinket: ['heart', 'eye', 'tear', 'seal', 'charm', 'star', 'locket', 'knot'] };
 
 let nextId = 1;
+// (round 45) a saved world carries the next item id, so new items never
+// take the id of one already held
+export const itemSeq = () => nextId;
+export function setItemSeq(n) {
+  if (Number.isFinite(n) && n > nextId) nextId = Math.floor(n);
+}
 function pick(a, r) {
   return a[Math.floor(r * a.length) % a.length];
 }

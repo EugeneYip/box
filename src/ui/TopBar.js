@@ -258,6 +258,7 @@ export class TopBar {
         item('chronicle', 'Chronicle', () => ui.chronicle.toggle(true)),
         item('trade', 'World Laws', () => ui.modals.open('laws')),
         item('eclipse', 'World Ages', () => ui.modals.open('ages')),
+        item('save-world', 'Save & Load', () => ui.modals.open('saves')),
         item('settings', 'Settings', () => ui.modals.open('settings')),
         item('help', 'Help', () => ui.modals.open('help')),
       );

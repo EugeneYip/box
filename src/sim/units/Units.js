@@ -222,6 +222,11 @@ export class Units {
     for (let i = 0; i < this._cells.length; i++) this._cells[i] = [];
   }
 
+  // (round 45) a loaded save: the sound throttle's clock was the old page's
+  onLoad() {
+    this._sfxAt = {};
+  }
+
   reset() {
     for (const u of this.list) u.alive = false;
     this.list.length = 0;

@@ -29,6 +29,8 @@ import { loadLaws, saveLaws, defaultLaws, lawDef } from './laws.js';
 import { Ages } from './ages.js';
 import { SEASON, SEASONS } from './time.js';
 import { IS_TOUCH, worldDims, sizeForPreset } from './params.js';
+import { restoreWorld, restoreGame } from './save/snapshot.js';
+import { SaveManager } from './save/SaveManager.js';
 
 export const TICK = 1 / 15; // fixed simulation step (game seconds)
 export const YEAR_SECONDS = 30; // game seconds per in-world year
@@ -47,6 +49,10 @@ export class Game {
     const dims = worldDims(params.size, params.preset, params.region);
     this.world = new World(dims.w, dims.h, this.events);
     generateWorld(this.world, params.seed, { preset: params.preset, region: params.region, wrap: params.wrap ?? true });
+    // (round 45) a saved world: its grid goes back before anything is built from it
+    const snap = params.snapshot || null;
+    params.snapshot = null;
+    if (snap) restoreWorld(this, snap);
 
     this.scene = new THREE.Scene();
     this.clock = new THREE.Clock();
@@ -149,8 +155,14 @@ export class Game {
 
     addEventListener('resize', () => this.resize());
     this.world.flushDirty();
-    this.civ.seedInitial?.(params.civs);
-    this.units.seedInitial?.();
+    // a saved world takes its saved realms, people and craft; a new one is seeded
+    if (snap) restoreGame(this, snap);
+    else {
+      this.civ.seedInitial?.(params.civs);
+      this.units.seedInitial?.();
+    }
+    this.loadedFrom = snap ? { ...snap.summary, thumb: undefined, timing: snap.timing } : null;
+    this.saves = new SaveManager(this);
   }
 
   resize() {
@@ -339,7 +351,8 @@ export class Game {
   // the next drawn frame, which gets the time held since (capped as before).
   frameStep(dt, draw = true) {
     this.time.realTime += dt;
-    if (!this.paused) {
+    // (game.saveHold: the world holds still while a save is written)
+    if (!this.paused && !this.saveHold) {
       this._acc += dt * this.speed;
       // Budget simulation by wall-clock time, not tick count, so high game
       // speeds on slow machines degrade gracefully (the sim runs slower than
@@ -419,6 +432,14 @@ export class Game {
     }
     this.pipeline.render(vdt);
     this.frame++;
+    // (a save's thumbnail: the canvas holds the picture only until the frame ends)
+    if (this._afterRender) {
+      const f = this._afterRender;
+      this._afterRender = null;
+      try {
+        f();
+      } catch {}
+    }
   }
 
   _systemError(s, err) {

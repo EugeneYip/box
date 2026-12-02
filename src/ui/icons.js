@@ -1042,6 +1042,12 @@ const U = {
   check: '<path d="M7 16.5l6 6L25.5 9.5"/>',
   wall: '<path class="f" d="M4 27V13h4v-3h4v3h3v-3h2v3h3v-3h4v3h4v14z"/><path d="M4 27V13h4v-3h4v3h3v-3h2v3h3v-3h4v3h4v14zM4 20h24M10 20v7M16 13v7M22 20v7"/>',
   daylen: '<circle cx="16" cy="18" r="10"/><path class="f" d="M16 18V8a10 10 0 0 1 8.7 15z"/><path d="M16 18l6-4M16 3v2M9 4.5l1 1.7M23 4.5l-1 1.7"/>',
+  // (round 45) Save and Load
+  'save-world': '<path class="f" d="M6 6h16l4 4v16H6z"/><path d="M6 6h16l4 4v16H6zM11 6v6h9V6M10 26v-8h12v8"/>',
+  'load-world': '<path class="f" d="M4 9h9l3 3h12v13H4z"/><path d="M4 25V9h9l3 3h12v4M4 25l4-9h21l-4 9z"/>',
+  download: '<path d="M16 5v15M10 14l6 6 6-6M6 26h20"/>',
+  upload: '<path d="M16 21V6M10 12l6-6 6 6M6 26h20"/>',
+  trash: '<path class="f" d="M8 9h16l-1.5 18h-13z"/><path d="M8 9h16l-1.5 18h-13zM5 9h22M12 9V5h8v4M13 13v10M19 13v10"/>',
   hourglass: '<path d="M8 4h16M8 28h16"/><path class="f" d="M10 4c0 6 6 8 6 12s-6 6-6 12h12c0-6-6-8-6-12s6-6 6-12z"/><path d="M10 4c0 6 6 8 6 12s-6 6-6 12h12c0-6-6-8-6-12s6-6 6-12"/><path class="s" d="M12.5 25.5h7"/>',
   lamp: '<path class="f" d="M6 21c4 3 13 3 18-1l3-4c-3 1-6 1-8-1-3 2-8 2-13 6z"/><path d="M6 21c4 3 13 3 18-1l3-4c-3 1-6 1-8-1-3 2-8 2-13 6zM10 25h12"/><path class="s" d="M8 15c-1-3 0-5 2-7 0 2 1 3 2 4 0-2 1-4 3-5-1 3 1 5 0 8"/>',
   wander: '<path d="M6 27c3-4 1-8 5-11s7 1 10-3 2-7 5-9"/><path class="f" d="M24.5 4.5 28 4l-.5 3.5"/><circle class="f" cx="6" cy="27" r="2"/>',

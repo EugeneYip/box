@@ -14,6 +14,7 @@ import './hud11.css';
 import './hud12.css';
 import './hud13.css';
 import './hud14.css';
+import './hud15.css';
 import { CATEGORIES, listPowers, getPower } from '../powers/registry.js';
 import { el, safe, hexCss } from './dom.js';
 import { SEA_LEVEL } from '../world/constants.js';
@@ -24,6 +25,7 @@ import { Inspector } from './Inspector.js';
 import { Feed } from './Feed.js';
 import { Modals, KingdomsPanel } from './Panels.js';
 import { TitleScreen } from './TitleScreen.js';
+import { installSaveKeys } from './SavePanel.js';
 import { ChroniclePanel } from './Chronicle.js';
 import { Favorites } from './favorites.js';
 import { FavoritesPanel } from './FavoritesPanel.js';
@@ -158,6 +160,7 @@ export class UI {
 
     // input
     addEventListener('keydown', (e) => this.onKeyCapture(e), true);
+    installSaveKeys(game); // (round 45) Ctrl/Cmd+S
     addEventListener('keydown', (e) => this.onKey(e));
     // On-screen keyboards: while a text field in the inspector has focus, lift the
     // sheet above the keyboard (visualViewport) and keep the field in view.

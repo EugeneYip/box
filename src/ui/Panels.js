@@ -5,6 +5,7 @@ import { SLOT_LABELS } from './Toolbar.js';
 import { LAWS, LAW_CATEGORIES, lawDef, lawShown } from '../core/laws.js';
 import { agesPanel } from './Ages.js';
 import { techPanel } from './TechPanel.js';
+import { savePanel } from './SavePanel.js';
 import { eraNames, traitDef } from './depth.js';
 import { WORLD_SIZES, EARTH_DEFAULT_SIZE, isWidePreset, worldDims, sizeForPreset, earthChoices, earthChoice, earthLabel } from '../core/params.js';
 import { earthRegion } from '../world/data/regions.js';
@@ -365,6 +366,7 @@ export class Modals {
       laws: () => this.laws(),
       ages: () => agesPanel(this.ui),
       tech: () => techPanel(this.ui, this.techKingdom),
+      saves: () => savePanel(this.ui),
     }[name];
     if (!build) return;
     if (this.card) this.card.remove();
@@ -423,6 +425,18 @@ export class Modals {
     const body = el(
       'div',
       { class: 'ws-settings' },
+      // (round 45) the saved worlds first
+      g.saves
+        ? section(
+            'Saved worlds',
+            el(
+              'div',
+              { class: 'ws-row' },
+              el('span', { class: 'ws-row__txt' }, el('span', { class: 'ws-row__label', text: 'Save & Load' }), el('span', { class: 'ws-row__desc', text: ui.root.classList.contains('is-touch') ? 'Three slots and an autosave every 5 minutes' : 'Three slots and an autosave every 5 minutes · Ctrl+S saves' })),
+              el('button', { class: 'ws-btn ws-btn--sm', type: 'button', onclick: () => this.open('saves'), html: `${uiIcon('save-world')}<span>Open</span>` }),
+            ),
+          )
+        : null,
       section(
         'Graphics',
         segRow(
@@ -785,6 +799,8 @@ export class Modals {
     requestAnimationFrame(watchBelow);
     const foot = [
       el('button', { class: 'ws-btn ws-btn--ghost', type: 'button', text: 'Cancel', onclick: () => this.close() }),
+      // (round 45) or carry on with a saved one
+      g.saves ? el('button', { class: 'ws-btn ws-btn--ghost ws-nw__load', type: 'button', 'aria-label': 'Load a save', onclick: () => this.open('saves') }, el('span', { html: uiIcon('load-world') }), el('span', { text: 'Load a save' })) : null,
       el('button', { class: 'ws-btn ws-btn--gold', type: 'button', onclick: create }, el('span', { html: uiIcon('new-world') }), el('span', { text: 'Seed this world' })),
     ];
     return { title: 'New World', icon: 'new-world', body, foot, wide: true };
