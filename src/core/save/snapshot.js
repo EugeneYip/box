@@ -85,7 +85,10 @@ export async function capture(game, { slice = 12, wait = null, onEncoded = null,
   const budget = wait ? slice : Infinity;
   // run(deadline) until it says done; each slice's own main-thread time is
   // kept (the frames between are not counted)
+  let started = false;
   const sliced = async (name, job) => {
+    if (started && wait) await wait(); // (each job starts in a frame of its own)
+    started = true;
     for (;;) {
       const a = performance.now();
       const done = job(a + budget);
@@ -101,19 +104,18 @@ export async function capture(game, { slice = 12, wait = null, onEncoded = null,
   const extra = extraState(game);
   const holdMs = performance.now() - t0;
   onEncoded?.();
-  if (wait) await wait();
   const tree = E.result();
-  const W = new JsonWriter(tree.roots);
-  await sliced('json', (d) => W.run(d));
-  let json;
-  await sliced('join', () => {
-    json = '{"v":1,"shapes":' + JSON.stringify(tree.shapes) + ',"later":' + JSON.stringify(tree.later) + ',"extra":' + JSON.stringify(extra) + ',"roots":' + W.text() + '}';
-    return true;
-  });
+  // the JSON, a slice at a time, as Blob parts
+  const W1 = new JsonWriter(tree.roots, '{"v":1,"shapes":' + JSON.stringify(tree.shapes) + ',"extra":' + JSON.stringify(extra) + ',"roots":', ',"later":');
+  await sliced('json', (d) => W1.run(d));
+  const W2 = new JsonWriter(tree.later, '', '}');
+  await sliced('json', (d) => W2.run(d));
+  const jsonBytes = W1.bytes + W2.bytes;
+  // (the grids' bytes are Blobs already: the walk copied them)
   let payload;
-  await sliced('pack', () => ((payload = packPayload(json, E.blobs)), true));
+  await sliced('pack', () => ((payload = packPayload([...W1.parts, ...W2.parts], E.blobs)), true));
   const a = performance.now();
-  const blob = await packFile(summary, payload);
+  const blob = await packFile(summary, payload, undefined, wait ? () => new Promise((r) => setTimeout(r, 0)) : null);
   const zipMs = performance.now() - a;
   if (E.warn.size) console.warn('[save] not saved:', Object.fromEntries(E.warn));
   return {
@@ -127,7 +129,7 @@ export async function capture(game, { slice = 12, wait = null, onEncoded = null,
       maxSliceMs: Math.max(0, ...slices.map((s) => s[1])),
       nSlices: slices.length,
       slices: slices.length > 40 ? slices.filter((s) => s[1] >= 8) : slices,
-      json: json.length,
+      json: jsonBytes,
       raw: payload.size,
       size: blob.size,
       objects: E.n,
@@ -155,6 +157,7 @@ export function restoreWorld(game, snap) {
   snap.decoder = D;
   if (game.world.w !== snap.summary.w || game.world.h !== snap.summary.h) throw new SaveError('The saved world does not fit this map size.');
   D.bind({ world: game.world });
+  D.typed = []; // (put back again once every system is built: restoreGame)
   D.root('world');
   snap.timing = { ...(snap.timing || {}), worldMs: Math.round(performance.now() - t0) };
 }
@@ -182,6 +185,17 @@ export function restoreGame(game, snap) {
   for (const name of Object.keys(roots)) if (name !== 'world') D.root(name);
   D.later();
   D.finish();
+  // the world's grids as saved, again: a system's constructor may have
+  // tidied them (the plants' first settling) after the world was read
+  const W = game.world;
+  const layer = { height: 'height', type: 'type', flora: 'flora', floraGrowth: 'flora', owner: 'owner', fire: 'fire' };
+  const keyOf = new Map(Object.keys(W).map((k) => [W[k], k]));
+  const moved = [];
+  for (const [a, lo, hi] of D.resyncTyped()) {
+    const k = keyOf.get(a);
+    if (layer[k] && a.length === W.size) W.markDirty(layer[k], 0, Math.floor(lo / W.w), W.w - 1, Math.floor(hi / W.w));
+    moved.push(k || '?');
+  }
   const x = snap.data.extra || {};
   // the clock's companions on `game`
   if (Number.isFinite(x.frame)) game.frame = x.frame;
@@ -220,10 +234,16 @@ export function restoreGame(game, snap) {
       }
     }
   }
+  // the play / pause button and the "Time is paused" pill follow
+  try {
+    game.ui?.topbar?.syncSpeed?.();
+  } catch {
+    /* the next speed change redraws it */
+  }
   if (D.warn.size) console.warn('[save] load notes:', Object.fromEntries(D.warn));
   snap.decoder = null;
   snap.blobs = null;
   snap.data = null;
-  snap.timing = { ...(snap.timing || {}), gameMs: Math.round(performance.now() - t0), warnings: Object.fromEntries(D.warn) };
+  snap.timing = { ...(snap.timing || {}), gameMs: Math.round(performance.now() - t0), warnings: Object.fromEntries(D.warn), resynced: moved };
   game.events.emit('save:loaded', { summary: snap.summary, timing: snap.timing });
 }

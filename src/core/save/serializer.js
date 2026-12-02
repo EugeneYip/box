@@ -283,9 +283,10 @@ export class Encoder {
     const code = typedCode.get(C);
     if (code !== undefined) {
       if (!this.ids.has(v)) this.ids.set(v, this.n++);
-      const bytes = C === ArrayBuffer ? new Uint8Array(v.slice(0)) : new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      // (a Blob takes its own copy of the bytes now: the array may change after)
+      const bytes = new Blob([C === ArrayBuffer ? v : new Uint8Array(v.buffer, v.byteOffset, v.byteLength)]);
       this.blobs.push(bytes);
-      this.blobBytes += bytes.byteLength;
+      this.blobBytes += bytes.size;
       return [6, code, this.blobs.length - 1];
     }
     if (C === Map) {
@@ -368,6 +369,28 @@ export class Decoder {
     if (p !== Object.prototype && p !== Array.prototype) this.instances.push(target);
     this.fill(this.data.roots[i][1], target);
     return true;
+  }
+  // The live typed arrays read so far, put back to their saved values (the
+  // systems built after the world can touch its grids: the plants' first
+  // tidy, for one). -> [[array, first, last]] for each that had moved.
+  resyncTyped() {
+    const out = [];
+    for (const [a, bi] of this.typed || []) {
+      const b = this.blobs[bi];
+      const src = new a.constructor(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+      let lo = -1,
+        hi = -1;
+      for (let i = 0; i < src.length; i++)
+        if (a[i] !== src[i] && !(a[i] !== a[i] && src[i] !== src[i])) {
+          if (lo < 0) lo = i;
+          hi = i;
+        }
+      if (lo < 0) continue;
+      a.set(src);
+      out.push([a, lo, hi]);
+    }
+    this.typed = null;
+    return out;
   }
   later() {
     for (const [id, body] of this.data.later) {
@@ -454,6 +477,7 @@ export class Decoder {
           if (hint instanceof C && C !== DataView && hint.length === t.length && this.canMerge(hint)) {
             hint.set(t);
             this.claimed.add(hint);
+            if (this.typed) this.typed.push([hint, e[2]]);
             t = hint;
           }
         }

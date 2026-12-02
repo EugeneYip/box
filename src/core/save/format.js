@@ -31,53 +31,90 @@ async function gunzip(bytes) {
 }
 
 // The snapshot's JSON, written a slice at a time: the encoded tree is all
-// arrays and primitives (serializer.js), so long arrays are walked here and
-// short ones handed to JSON.stringify whole. run(deadline) -> true when done.
+// arrays and primitives (serializer.js). Arrays that hold arrays are walked
+// here; arrays of plain values go to JSON.stringify a run at a time. What
+// each slice writes is turned into a Blob part at the end of the slice, so
+// no step ever handles the whole text at once. run(deadline) -> true when
+// done; then parts (Blobs) and bytes.
+const RUN = 2048; // values per JSON.stringify call
 export class JsonWriter {
-  constructor(root) {
-    this.parts = ['['];
-    this.stack = [{ a: root, i: 0 }];
+  constructor(root, head = '', tail = '') {
+    this.out = [head];
+    this.parts = [];
+    this.bytes = 0;
+    this.stack = [];
+    this.tail = tail;
     this.ops = 0;
+    this.open(root);
+  }
+  open(a) {
+    let flat = true;
+    for (let i = 0; i < a.length; i++) {
+      const v = a[i];
+      if (v !== null && typeof v === 'object') {
+        flat = false;
+        break;
+      }
+    }
+    this.out.push('[');
+    this.stack.push({ a, i: 0, flat });
+  }
+  flush() {
+    if (!this.out.length) return;
+    const b = new Blob([this.out.join('')]);
+    this.bytes += b.size;
+    this.parts.push(b);
+    this.out = [];
   }
   run(deadline = Infinity) {
-    const S = this.stack,
-      P = this.parts;
+    const S = this.stack;
     while (S.length) {
-      if ((++this.ops & 31) === 0 && performance.now() > deadline) return false;
+      if ((++this.ops & 15) === 0 && performance.now() > deadline) {
+        this.flush();
+        return false;
+      }
       const f = S[S.length - 1];
-      if (f.i >= f.a.length) {
-        P.push(']');
+      const a = f.a;
+      if (f.i >= a.length) {
+        this.out.push(']');
         S.pop();
         continue;
       }
-      const v = f.a[f.i];
-      if (f.i > 0) P.push(',');
+      if (f.flat) {
+        const j = Math.min(a.length, f.i + RUN);
+        const t = JSON.stringify(f.i === 0 && j === a.length ? a : a.slice(f.i, j));
+        this.out.push(f.i > 0 ? ',' : '', t.slice(1, -1));
+        f.i = j;
+        continue;
+      }
+      const v = a[f.i];
+      if (f.i > 0) this.out.push(',');
       f.i++;
-      if (Array.isArray(v) && v.length > 24) {
-        P.push('[');
-        S.push({ a: v, i: 0 });
-      } else P.push(JSON.stringify(v));
+      if (v !== null && typeof v === 'object') this.open(v);
+      else this.out.push(typeof v === 'number' ? String(v) : JSON.stringify(v));
     }
+    if (this.tail) this.out.push(this.tail), (this.tail = '');
+    this.flush();
     return true;
-  }
-  text() {
-    return this.parts.join('');
   }
 }
 
-// json: the snapshot JSON (string); blobs: Uint8Arrays. -> Blob (the payload)
+// json: the snapshot JSON (a string or Blob parts); blobs: Uint8Arrays or Blobs.
+// -> Blob (the payload)
 export function packPayload(json, blobs) {
   const head = new Uint8Array((4 + 4 * blobs.length + 7) & ~7);
   const dv = new DataView(head.buffer);
   dv.setUint32(0, blobs.length, true);
   const parts = [head];
   blobs.forEach((b, i) => {
-    dv.setUint32(4 + 4 * i, b.byteLength, true);
+    const n = b instanceof Blob ? b.size : b.byteLength;
+    dv.setUint32(4 + 4 * i, n, true);
     parts.push(b);
-    const pad = ((b.byteLength + 7) & ~7) - b.byteLength;
+    const pad = ((n + 7) & ~7) - n;
     if (pad) parts.push(new Uint8Array(pad));
   });
-  parts.push(json);
+  if (Array.isArray(json)) parts.push(...json);
+  else parts.push(json);
   return new Blob(parts);
 }
 
@@ -100,13 +137,37 @@ export function unpackPayload(bytes) {
   return { data, blobs };
 }
 
-// summary: plain object; payload: Blob. -> Blob (the file)
-export async function packFile(summary, payload, compress = canCompress()) {
+// gzip a Blob a piece at a time, with a pause between pieces (`pause`), so the
+// compressor never holds the page for long (a piped stream runs piece after
+// piece in one go: 50-100 ms tasks on a large world).
+const PIECE = 256 * 1024;
+async function gzipBlob(blob, pause) {
+  const cs = new CompressionStream('gzip');
+  if (!pause) return new Response(blob.stream().pipeThrough(cs)).blob();
+  const w = cs.writable.getWriter();
+  const out = new Response(cs.readable).blob();
+  out.catch(() => {}); // (a failed write rejects it too: handled below)
+  try {
+    for (let at = 0; at < blob.size; at += PIECE) {
+      await w.write(new Uint8Array(await blob.slice(at, at + PIECE).arrayBuffer()));
+      await pause();
+    }
+    await w.close();
+  } catch (err) {
+    w.abort(err).catch(() => {});
+    throw err;
+  }
+  return out;
+}
+
+// summary: plain object; payload: Blob; pause: () => Promise (between
+// pieces of the compression; none: straight through). -> Blob (the file)
+export async function packFile(summary, payload, compress = canCompress(), pause = null) {
   let body = payload;
   let flags = 0;
   if (compress) {
     try {
-      body = await new Response(payload.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+      body = await gzipBlob(payload, pause);
       flags |= 1;
     } catch {
       body = payload;
