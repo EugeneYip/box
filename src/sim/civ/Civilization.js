@@ -190,6 +190,12 @@ export class Civilization {
     this._computeLand();
   }
 
+  // (round 45) a loaded save: every townsperson's sense of who is an enemy
+  // (a function, so not in the save) comes back at once
+  onLoad() {
+    for (const u of this.game.units?.list || []) if (u?.data?.civ && !u.data.hostile) u.data.hostile = (o) => this.hostileTo(u, o);
+  }
+
   reset() {
     this.kingdoms.length = 0;
     this.villages.length = 0;

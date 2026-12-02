@@ -212,6 +212,11 @@ export class FloraSim {
     this._countT = typeof performance !== 'undefined' ? performance.now() : 0;
   }
 
+  // (round 45) a loaded save: the count's clock was the old page's
+  onLoad() {
+    this._countT = 0;
+  }
+
   reset() {
     this._cursor = 0;
     this.stress.fill(0);

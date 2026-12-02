@@ -4,6 +4,7 @@ import { uiIcon } from './icons.js';
 import { emblemSvg } from './TopBar.js';
 import { PRESETS, PRESET_NAMES, bootNote } from './Panels.js';
 import { WORLD_SIZES, EARTH_DEFAULT_SIZE, isWidePreset, sizeForPreset, earthChoices, earthChoice, earthLabel } from '../core/params.js';
+import { latestSlot } from '../core/save/storage.js';
 
 // Title screen over the live world. The camera slowly orbits while the
 // player picks a landmass; choosing one re-seeds the world behind the logo.
@@ -66,6 +67,13 @@ export class TitleScreen {
             this.seedEl,
             el('button', { class: 'ws-iconbtn ws-iconbtn--sm', type: 'button', 'aria-label': 'Reroll world', 'data-tip': 'Reroll world', html: uiIcon('dice'), onclick: () => this.reroll() }),
           ),
+          // (round 45) Continue: the most recent save, shown once one is found
+          (this.contBtn = el(
+            'button',
+            { class: 'ws-btn ws-title__continue', type: 'button', hidden: true, onclick: () => this.continueSave() },
+            el('span', { class: 'ws-title__contico', html: uiIcon('load-world') }),
+            el('span', { class: 'ws-title__conttxt' }, el('b', { text: 'Continue' }), (this.contSub = el('small'))),
+          )),
           (this.beginBtn = el('button', { class: 'ws-btn ws-btn--gold ws-btn--xl ws-title__begin', type: 'button', onclick: () => this.begin() }, el('span', { text: 'Begin' }))),
           el(
             'div',
@@ -73,6 +81,8 @@ export class TitleScreen {
             el('button', { class: 'ws-link', type: 'button', onclick: () => ui.modals.open('help'), html: `${uiIcon('keyboard')}<span>Help</span>` }),
             el('span', { class: 'ws-title__dot' }),
             el('button', { class: 'ws-link', type: 'button', onclick: () => ui.modals.open('settings'), html: `${uiIcon('settings')}<span>Settings</span>` }),
+            el('span', { class: 'ws-title__dot' }),
+            el('button', { class: 'ws-link', type: 'button', onclick: () => ui.modals.open('saves'), html: `${uiIcon('load-world')}<span>Saves</span>` }),
           ),
           el('div', { class: 'ws-title__hint', html: `Press <kbd class="ws-key">Enter</kbd> to begin` }),
         ),
@@ -85,6 +95,8 @@ export class TitleScreen {
     setTimeout(() => {
       if (this.active && this.beginBtn?.isConnected && (!document.activeElement || document.activeElement === document.body)) this.beginBtn.focus({ preventScroll: true });
     }, 120);
+
+    this.findSave();
 
     // cinematic framing behind the logo
     const rig = g.cameraRig;
@@ -232,6 +244,31 @@ export class TitleScreen {
     bootNote(text);
     this.ui.veil.classList.add('is-shown');
     setTimeout(() => (location.search = q.toString()), 320);
+  }
+
+  // (round 45) the newest save, autosave or not, under a Continue button
+  findSave() {
+    latestSlot()
+      .then((m) => {
+        if (!m || !this.active || !this.contBtn?.isConnected) return;
+        this.contSlot = m.slot;
+        this.contSub.textContent = [m.name, `Year ${m.year}`, m.realms != null ? `${m.realms} realm${m.realms === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ');
+        this.contBtn.setAttribute('aria-label', `Continue: ${this.contSub.textContent}`);
+        this.contBtn.hidden = false;
+        this.el.classList.add('has-continue');
+      })
+      .catch(() => {
+        /* no saves in this browser window */
+      });
+  }
+  continueSave() {
+    if (!this.active || !this.contSlot) return;
+    const S = this.game.saves;
+    if (!S) return;
+    S.load(this.contSlot).catch((err) => {
+      this.contSub.textContent = err?.message || 'This save cannot be opened';
+      this.contBtn.disabled = true;
+    });
   }
 
   reroll() {
