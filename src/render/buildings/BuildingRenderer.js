@@ -2258,7 +2258,12 @@ export class BuildingRenderer {
     const env = g.env;
     this.uniforms.uTime.value = this.t;
     const day = env.daylight ?? 1;
-    const night = 1 - THREE.MathUtils.smoothstep(day, 0.12, 0.62);
+    // (round 45) cloud dims the walls by at most about a seventh of the way
+    // to night (a storm by day); the rest follows the sun's own dusk: with
+    // the storm's halved daylight the walls fell 80% into their night look
+    // at 18:00 with the sun still up (16% under a clear sky)
+    const sunNight = 1 - THREE.MathUtils.smoothstep(env.sunDay ?? day, 0.12, 0.62);
+    const night = Math.min(1 - THREE.MathUtils.smoothstep(day, 0.12, 0.62), sunNight + 0.15);
     // (round 37) a jump in the time of day (the clock set from 22:00 to
     // 11:00, a skip) takes the windows with it at once: easing over a few
     // slow frames left Atomic towers at noon with night-dark walls and lit

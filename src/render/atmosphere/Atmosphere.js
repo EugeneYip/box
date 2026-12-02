@@ -46,7 +46,8 @@ import { geoWrapOn, geoDist } from '../../world/geo.js';
 //     fogColor    haze colour toward the horizon (also scene.background)
 //     ambientColor hemisphere sky irradiance (colour x intensity)
 //   OTHER: sunDir (true sun, kept >= ~2deg up), daylight (0 night .. 1 day,
-//   dimmed by overcast), night, golden (golden-hour 0..1), moonDir,
+//   dimmed by overcast), sunDay (the same before cloud dims it), night,
+//   golden (golden-hour 0..1), moonDir,
 //   sunIntensity, weather {type, intensity}, wind {x, z, strength} (gusty),
 //   lightning (flash 0..1; others may raise it, it is merged), wetness,
 //   snowCover, mist, cloudCover, overcast.
@@ -431,6 +432,10 @@ export class Atmosphere {
       env.sunDir.set(env.sunDir.x * k, 0.035, env.sunDir.z * k);
     }
     env.daylight = M.daylight * (1 - 0.38 * mix.overcast - 0.12 * mix.storm);
+    // (round 45) the sun's own day factor, before cloud dims it: the night
+    // looks of the land (walls darkening, lights coming on) follow the sun's
+    // dusk, so a storm does not bring them on half an hour early
+    env.sunDay = M.daylight;
     // (round 39) Street lamps, square lamps and lit windows (env.lamps, 0 by
     // day .. 1 lit) follow the light the land actually gets: the sun's
     // direct light by its height, plus the sky's, through the exposure, as
@@ -441,11 +446,18 @@ export class Atmosphere {
     // noon). Lamps start at about 0.7 and are all lit by 0.4.
     {
       const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-      const key = M.keyIsMoon ? 0 : lum(M.keyColor) * M.keyIntensity * Math.max(0, M.sunDir.y);
+      // (round 45: by the height the key light falls from, a storm's lifted
+      // light included: SkyModel.keyElev, the sun's own height otherwise)
+      const key = M.keyIsMoon ? 0 : lum(M.keyColor) * M.keyIntensity * (M.keyElev ?? Math.max(0, M.sunDir.y));
       // (round 43: without the night's fill floor and a storm's daytime lift,
       // SkyModel.lampK, so the lamps come on as before)
       env.light = ((key + lum(M.hemiSky) * M.hemiIntensity) * M.exposure) / (M.lampK || 1);
       env.lamps = 1 - smoothstep(0.4, 0.7, env.light);
+      // (round 45) a storm by day keeps its lamps at the noon storm's level
+      // (about 0.7) at every daylight hour, keyed to the day factor: at 15:00
+      // and 17:00 they and the lit windows were full on and read as night;
+      // they come up to full as the sun goes
+      env.lamps = Math.min(env.lamps, 1 - 0.3 * mix.storm * M.daylight);
       // (round 41) How many of the windows the night lights may light now
       // (1 = all of them): in a storm or under heavy cloud by day the
       // lamps come on, but only about a quarter of the windows, as the sun

@@ -39,6 +39,9 @@ const KEYS = [
   hemiG: C(k.hemiG),
 }));
 
+// the high sun's palette (a storm by day keeps its light, round 45)
+const NOON = KEYS[KEYS.length - 1];
+
 const COLOR_KEYS = ['zen', 'hor', 'glow', 'belt', 'halo', 'key', 'hemiS', 'hemiG'];
 const NUM_KEYS = ['keyI', 'hemiI', 'exp', 'sky'];
 
@@ -104,6 +107,10 @@ export class SkyModel {
     this.contrast = 1.05;
     this._tmp = new THREE.Color();
     this._tmp2 = new THREE.Color();
+    this._hz = new THREE.Color();
+    this._storm = 0;
+    this._sdk = 0;
+    this.keyElev = 1;
     this._k = {};
     for (const k of COLOR_KEYS) this._k[k] = new THREE.Color();
   }
@@ -167,6 +174,15 @@ export class SkyModel {
     this.golden = smooth(-0.04, 0.03, s) * (1 - smooth(0.3, 0.48, s));
     const oc = Math.min(1, w.overcast);
     const storm = w.storm;
+    // (round 45) a storm by day takes the noon storm's light at every daylight
+    // hour, keyed to the sun's day factor rather than to its height: the key
+    // light, the hue in the greys, the shade and (Atmosphere) the lamps.
+    // Keyed to the hour, a 17:00 storm (sun 14 deg up) got a fifth of noon's
+    // direct light on the ground and read as night (mean brightness 25
+    // against noon's 60), and the golden hour's warm hue turned it brown.
+    const sdk = storm * this.daylight;
+    this._storm = storm;
+    this._sdk = sdk;
 
     this.zenith.copy(this._k.zen);
     this.horizon.copy(this._k.hor);
@@ -191,14 +207,17 @@ export class SkyModel {
       tz.lerp(FOGSKY.zen, w.fog * 0.8);
       th.lerp(FOGSKY.hor, w.fog * 0.8);
     }
-    // keep a hint of the time-of-day hue in the greys (pink dusk overcast)
-    tz.lerp(this._k.zen, 0.22).multiplyScalar(nightK);
-    th.lerp(this._k.hor, 0.3).multiplyScalar(nightK);
+    // keep a hint of the time-of-day hue in the greys (pink dusk overcast);
+    // a storm by day keeps the noon hue until the sun goes (round 45)
+    tz.lerp(this._hz.copy(this._k.zen).lerp(NOON.zen, sdk), 0.22).multiplyScalar(nightK);
+    th.lerp(this._hz.copy(this._k.hor).lerp(NOON.hor, sdk), 0.3).multiplyScalar(nightK);
     this.zenith.lerp(tz, oc);
     this.horizon.lerp(th, oc);
     const clearK = (1 - oc) * (1 - oc);
     this.glow.multiplyScalar(clearK * (1 - 0.6 * w.fog));
-    this.halo.multiplyScalar(0.25 + 0.75 * clearK);
+    // (round 45: and none of it behind a storm deck, which lit the haze and
+    // the mist toward the sun as a pale bright patch)
+    this.halo.multiplyScalar((0.25 + 0.75 * clearK) * (1 - 0.85 * storm));
     this.belt.multiplyScalar(1 - oc);
 
     this.groundHaze.copy(this.horizon).multiplyScalar(0.78).lerp(this.zenith, 0.12);
@@ -223,10 +242,14 @@ export class SkyModel {
     // (round 43: ~28%, so a storm by day keeps sun and shade on the land: at
     // 30 tiles a noon storm read as a flat grey murk)
     const block = Math.min(0.92, Math.pow(oc, 0.75) * (0.9 - 0.2 * storm) + w.fog * 0.45);
+    // (round 45) a storm by day: the light through the deck is no weaker than
+    // noon's, scaled by the day factor (it fades with the sun from about 17:40)
+    if (sdk > 0) sunI += (Math.max(sunI, NOON.keyI * this.daylight) - sunI) * storm;
     sunI *= 1 - block;
-    // desaturate the key under clouds
+    // desaturate the key under clouds (a storm's nearly fully: the low sun's
+    // orange through a storm deck browned the land at 17:00)
     const lumKey = this.sunLightColor.r * 0.3 + this.sunLightColor.g * 0.59 + this.sunLightColor.b * 0.11;
-    this.sunLightColor.lerp(this._tmp.setRGB(lumKey, lumKey * 1.01, lumKey * 1.06), oc * 0.7);
+    this.sunLightColor.lerp(this._tmp.setRGB(lumKey, lumKey * 1.01, lumKey * 1.06), oc * (0.7 + 0.25 * storm));
 
     const moonUp = smooth(-0.02, 0.15, this.moonDir.y);
     // (round 43) a floor on the night's fill: moonlight 1.3 (from 0.92) and,
@@ -235,29 +258,42 @@ export class SkyModel {
     // mean brightness of about 26 at 34 tiles: building masses black and lamp
     // pools the only thing to see. The lamps still follow the light without
     // this fill (nightFill, Atmosphere env.light)
-    const moonI = 1.3 * smooth(-0.04, -0.17, s) * moonUp * (1 - 0.7 * oc) * (1 - 0.2 * night);
+    // (round 45) under a storm the night's soft light through the deck comes
+    // in as the day's goes (the moon itself is hidden), so the storm's
+    // twilight is no darker than its night
+    const moonI = 1.3 * Math.max(smooth(-0.04, -0.17, s), storm * (1 - this.daylight)) * moonUp * (1 - 0.7 * oc) * (1 - 0.2 * night);
     this.moonVis = moonUp * smooth(-0.02, -0.14, s);
     this.keyIsMoon = moonI > sunI;
     if (this.keyIsMoon) {
       // moonlight comes from high up: soft, readable, short shadows
       this.keyDir.copy(this.moonDir);
-      this.keyDir.y = Math.max(this.keyDir.y, 0.55);
+      // (round 45) a storm's night light comes through the deck from high up,
+      // so a low moon at storm dusk does not leave the land darker than night
+      this.keyDir.y = Math.max(this.keyDir.y, 0.55 + 0.27 * storm);
       this.keyDir.normalize();
       this.keyColor.copy(MOON_KEY);
       if (night > 0) this.keyColor.lerp(age?.tintK ? age.tint : MOON_TWILIGHT, 0.45 * night);
       this.keyIntensity = moonI;
     } else {
       this.keyDir.copy(this.sunDir);
-      // clamp the shadow-casting elevation (~10 deg): long but sane shadows
-      if (this.keyDir.y < 0.17) {
+      // clamp the shadow-casting elevation (~10 deg): long but sane shadows.
+      // (round 45) Under a storm deck by day the light comes from high up, as
+      // at noon (about 53 deg at the least), so a 15:00 or 17:00 storm keeps
+      // noon's light and sun-and-shade modelling instead of a weaker, raking
+      // light
+      const minY = 0.17 + 0.63 * sdk;
+      if (this.keyDir.y < minY) {
         const h = Math.hypot(this.keyDir.x, this.keyDir.z) || 1;
-        const y = 0.17;
+        const y = minY;
         const k = Math.sqrt(1 - y * y) / h;
         this.keyDir.set(this.keyDir.x * k, y, this.keyDir.z * k);
       }
       this.keyColor.copy(this.sunLightColor);
       this.keyIntensity = sunI;
     }
+    // the height the key light falls from, for the light the land gets
+    // (Atmosphere env.light): the sun's own, or a storm's lifted light
+    this.keyElev = this.keyIsMoon ? 0 : Math.max(0, s) + (Math.max(0, this.keyDir.y - Math.max(0.17, s)) || 0);
 
     this.hemiSky.copy(this._k.hemiS);
     this.hemiGround.copy(this._k.hemiG);
@@ -269,7 +305,11 @@ export class SkyModel {
     const hs0 = 1 + 0.1 * oc - 0.55 * storm - 0.12 * w.rain,
       hs = hs0 + 0.2 * sd;
     this.hemiIntensity = n.hemiI * 1.3 * hs;
-    this.nightFill = 1 + 0.6 * this.night;
+    // (round 45) under a storm the night's fill also covers the twilight: the
+    // storm's day light is gone by the time the sun is 6 deg down while the
+    // night fill only came in fully at 11 deg, and a storm at 18:36 fell
+    // nearly black (mean brightness 4, under the storm night's 10)
+    this.nightFill = 1 + 0.6 * Math.max(this.night, storm * (1 - this.daylight));
     this.hemiIntensity *= this.nightFill;
     // golden hour: warmer, ~40% weaker sky fill so the raking sun dominates
     const gk = this.golden * (1 - oc);
